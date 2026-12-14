@@ -64,6 +64,9 @@
             <button class="filter-btn active" id="btn60" onclick="setPeriod('60', this)">60일</button>
             <button class="filter-btn" id="btn30" onclick="setPeriod('30', this)">30일</button>
             <button class="filter-btn" id="btn7" onclick="setPeriod('7', this)">7일</button>
+            <button class="price-trigger-btn" id="priceTrigger" onclick="togglePricePanel()" title="금액 범위 설정">
+                <i class="fa-solid fa-filter"></i><span id="priceTriggerLabel">금액</span>
+            </button>
             <button class="search-trigger-btn" onclick="toggleSearchMode(true)">
                 <i class="fa-solid fa-magnifying-glass"></i>
             </button>
@@ -75,6 +78,27 @@
             </button>
         </div>
         <div class="search-results" id="searchResults"></div>
+        <!-- 금액(억원) 범위 필터: 실거래 금액이 있는 거래에만 적용된다(허가 데이터에는 금액이 없음) -->
+        <div class="price-panel" id="pricePanel">
+            <div class="price-panel-head">금액 범위 <span class="price-unit-note">(억원)</span></div>
+            <div class="price-presets">
+                <button class="price-chip" onclick="applyPricePreset(null, null)">전체</button>
+                <button class="price-chip" onclick="applyPricePreset(null, 5)">~5억</button>
+                <button class="price-chip" onclick="applyPricePreset(5, 10)">5~10억</button>
+                <button class="price-chip" onclick="applyPricePreset(10, 20)">10~20억</button>
+                <button class="price-chip" onclick="applyPricePreset(20, null)">20억~</button>
+            </div>
+            <div class="price-inputs">
+                <input type="number" id="priceMinInput" class="price-input" placeholder="최소" min="0" step="0.5" inputmode="decimal">
+                <span class="price-tilde">~</span>
+                <input type="number" id="priceMaxInput" class="price-input" placeholder="최대" min="0" step="0.5" inputmode="decimal">
+                <span class="price-input-unit">억</span>
+            </div>
+            <div class="price-actions">
+                <button class="price-reset-btn" onclick="resetPriceFilter()">초기화</button>
+                <button class="price-apply-btn" onclick="applyPriceFromInputs()">적용</button>
+            </div>
+        </div>
     </div>
 
     <div id="last-updated" class="last-updated"></div>

@@ -281,6 +281,11 @@ function createClusterGroup() {
 // -------------------- 실거래가 / 토지거래허가 두 데이터셋 -------------------- //
 let currentMode = 'trade'; // 'trade' | 'permit' - 어떤 데이터셋을 지도에 그릴지
 let currentPeriod = '60';
+// 금액 범위 필터(억원). null이면 제한 없음.
+// 국토부 실거래 금액(dealAmount)은 만원 단위 문자열("90,000")이라 억으로 바꿔 비교한다.
+// 토지거래허가 데이터에는 금액 정보가 없어 금액 필터를 적용하지 않는다.
+let priceMin = null;
+let priceMax = null;
 
 let allTradeData = [];
 let allPermitData = [];
@@ -482,6 +487,7 @@ async function loadAllData() {
         permitSafeDays = permit.safeDays;
 
         updateLastUpdatedLabel();
+        updatePriceTrigger();
         setPeriod('60', document.getElementById('btn60'));
 
     } catch (err) {
@@ -500,16 +506,11 @@ function setMode(mode) {
     document.getElementById('modePermit').classList.toggle('active', mode === 'permit');
     selectedDistrict = null;
 
-    map.closePopup();   // 모드가 바뀌면 열려 있던 팝업 내용(차트·내역)은 이전 모드 기준이다
-    updateLastUpdatedLabel();
-    aggregatedCurrentData = activeAggregatedData();
-    renderMarkers(aggregatedCurrentData);
-    updateChoropleths();
-    updateZoomLayers();
+    updatePriceTrigger();
+    refreshAfterFilterChange();
 
-    if (document.getElementById('rankingPanel').style.display === 'flex') {
-        currentRankLimit = 10;
-        renderRankingContent();
+    if (mode === 'permit' && priceFilterActive()) {
+        showToast({ message: '토지거래허가 데이터에는 금액 정보가 없어 금액 필터를 적용하지 않습니다.' });
     }
 }
 
@@ -519,6 +520,7 @@ function toggleRankingPanel() {
         panel.style.display = 'none';
     } else {
         toggleSearchMode(false); // 검색 중이었다면 랭킹과 겹치지 않게 닫는다
+        closePricePanel();
         panel.style.display = 'flex';
         renderRankingContent();
     }
@@ -543,6 +545,24 @@ function switchRankingTab(tabName) {
 function renderRankingContent() {
     const container = document.getElementById('rankingContent');
     container.innerHTML = '';
+
+    // 필터 조건에 맞는 거래가 하나도 없으면 빈 목록 대신 이유와 푸는 방법을 보여준다.
+    if (!aggregatedCurrentData.length) {
+        const empty = document.createElement('div');
+        empty.className = 'ranking-empty';
+        const conditions = [`${escapeHtml(String(currentPeriod))}일`];
+        if (currentMode === 'trade' && priceFilterActive()) conditions.push(escapeHtml(priceRangeLabel()));
+        empty.innerHTML = `<p>${conditions.join(' · ')} 조건에 거래가 없습니다.</p>`;
+        if (currentMode === 'trade' && priceFilterActive()) {
+            const btn = document.createElement('button');
+            btn.className = 'load-more-btn';
+            btn.textContent = '금액 필터 초기화';
+            btn.onclick = () => resetPriceFilter();
+            empty.appendChild(btn);
+        }
+        container.appendChild(empty);
+        return;
+    }
 
     if (currentTab === 'overall') {
         renderOverallRanking(container);
@@ -703,6 +723,7 @@ function toggleSearchMode(isSearch) {
 
     if (isSearch) {
         document.getElementById('rankingPanel').style.display = 'none'; // 랭킹과 겹치지 않게 닫는다
+        closePricePanel();
         filterGroup.style.display = 'none';
         searchGroup.style.display = 'flex';
         searchInput.focus();
@@ -724,6 +745,110 @@ function filterByPeriod(data, referenceDate, period) {
     });
 }
 
+// -------------------- 금액(억원) 범위 필터 -------------------- //
+function priceFilterActive() {
+    return priceMin != null || priceMax != null;
+}
+
+// 실거래 금액("90,000" = 9억)을 억 단위 실수로 바꿔준다. 금액이 없으면 null.
+function recordPriceUk(item) {
+    if (!item || item.dealAmount == null) return null;
+    const num = Number(String(item.dealAmount).replace(/[^0-9.]/g, ''));
+    if (!isFinite(num) || num <= 0) return null;
+    return num / 10000;   // 만원 → 억
+}
+
+function filterByPrice(data) {
+    if (!priceFilterActive()) return data;
+    return data.filter(item => {
+        const uk = recordPriceUk(item);
+        if (uk == null) return false;   // 금액을 모르는 건은 금액 조건에서 제외
+        if (priceMin != null && uk < priceMin) return false;
+        if (priceMax != null && uk > priceMax) return false;
+        return true;
+    });
+}
+
+function formatEok(value) {
+    return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
+function priceRangeLabel() {
+    if (!priceFilterActive()) return '';
+    if (priceMin != null && priceMax != null) return `${formatEok(priceMin)}~${formatEok(priceMax)}억`;
+    if (priceMin != null) return `${formatEok(priceMin)}억 이상`;
+    return `${formatEok(priceMax)}억 이하`;
+}
+
+function updatePriceInputs() {
+    const minEl = document.getElementById('priceMinInput');
+    const maxEl = document.getElementById('priceMaxInput');
+    if (!minEl || !maxEl) return;
+    minEl.value = priceMin == null ? '' : priceMin;
+    maxEl.value = priceMax == null ? '' : priceMax;
+}
+
+function updatePriceTrigger() {
+    const btn = document.getElementById('priceTrigger');
+    const label = document.getElementById('priceTriggerLabel');
+    if (!btn || !label) return;
+    const range = priceRangeLabel();
+    label.textContent = range || '금액';
+    btn.classList.toggle('active', !!range);
+    btn.classList.toggle('not-applicable', currentMode === 'permit');
+    btn.title = currentMode === 'permit'
+        ? '토지거래허가 데이터에는 금액 정보가 없습니다'
+        : (range ? `${range} 거래만 표시 중 · 눌러서 변경` : '금액 범위 설정');
+}
+
+function togglePricePanel() {
+    const panel = document.getElementById('pricePanel');
+    if (!panel) return;
+    if (currentMode === 'permit') {
+        showToast({ message: '토지거래허가 데이터에는 금액 정보가 없어 금액 필터를 적용할 수 없습니다.' });
+        return;
+    }
+    if (panel.classList.contains('show')) { closePricePanel(); return; }
+    toggleSearchMode(false);
+    document.getElementById('rankingPanel').style.display = 'none';
+    updatePriceInputs();
+    panel.classList.add('show');
+}
+
+function closePricePanel() {
+    const panel = document.getElementById('pricePanel');
+    if (panel) panel.classList.remove('show');
+}
+
+function setPriceRange(min, max) {
+    let lo = (typeof min === 'number' && isFinite(min) && min >= 0) ? min : null;
+    let hi = (typeof max === 'number' && isFinite(max) && max > 0) ? max : null;
+    if (lo != null && hi != null && lo > hi) { const tmp = lo; lo = hi; hi = tmp; }  // 최소>최대면 바꿔준다
+    priceMin = lo;
+    priceMax = hi;
+
+    updatePriceInputs();
+    updatePriceTrigger();
+    closePricePanel();
+    refreshAfterFilterChange();
+}
+
+function applyPricePreset(min, max) {
+    setPriceRange(min, max);
+}
+
+function applyPriceFromInputs() {
+    const minEl = document.getElementById('priceMinInput');
+    const maxEl = document.getElementById('priceMaxInput');
+    const min = minEl && minEl.value.trim() !== '' ? parseFloat(minEl.value) : null;
+    const max = maxEl && maxEl.value.trim() !== '' ? parseFloat(maxEl.value) : null;
+    setPriceRange(min, max);
+}
+
+function resetPriceFilter() {
+    setPriceRange(null, null);
+}
+
 function indexByKey(aggregated) {
     const map = {};
     aggregated.forEach(item => { map[keyOf(item.lat, item.lng)] = item; });
@@ -731,10 +856,28 @@ function indexByKey(aggregated) {
 }
 
 function recomputeAggregates(period) {
-    aggregatedTradeData = aggregateData(filterByPeriod(allTradeData, tradeLastUpdated, period));
+    const tradeRecords = filterByPeriod(allTradeData, tradeLastUpdated, period);
+    // 금액 필터는 금액 정보가 있는 실거래에만 적용한다(허가 데이터에는 금액이 없다).
+    aggregatedTradeData = aggregateData(filterByPrice(tradeRecords));
     aggregatedPermitData = aggregateData(filterByPeriod(allPermitData, permitLastUpdated, effectivePermitPeriod(period)));
     tradeByKey = indexByKey(aggregatedTradeData);
     permitByKey = indexByKey(aggregatedPermitData);
+}
+
+// 기간·금액 필터나 모드가 바뀔 때 지도(클러스터·코로플레스)·랭킹·배지를 한 번에 다시 그린다.
+function refreshAfterFilterChange() {
+    map.closePopup();   // 열려 있던 팝업 내용은 이전 필터 기준이다
+    recomputeAggregates(currentPeriod);
+    aggregatedCurrentData = activeAggregatedData();
+    renderMarkers(aggregatedCurrentData);
+    updateChoropleths();
+    updateZoomLayers();
+    updateLastUpdatedLabel();
+
+    if (document.getElementById('rankingPanel').style.display === 'flex') {
+        currentRankLimit = 10;
+        renderRankingContent();
+    }
 }
 
 function setPeriod(period, btn) {
@@ -744,18 +887,7 @@ function setPeriod(period, btn) {
     }
 
     currentPeriod = period;
-    map.closePopup();   // 팝업 내용이 이전 기간 기준으로 만들어져 있다
-    recomputeAggregates(period);
-    aggregatedCurrentData = activeAggregatedData();
-    renderMarkers(aggregatedCurrentData);
-    updateChoropleths();
-    updateZoomLayers();
-    updateLastUpdatedLabel();
-
-    if(document.getElementById('rankingPanel').style.display === 'flex') {
-        currentRankLimit = 10;
-        renderRankingContent();
-    }
+    refreshAfterFilterChange();
 }
 
 function aggregateData(points) {
@@ -994,11 +1126,17 @@ function buildPopupContent(key) {
     const history = buildCombinedHistorySection(trade, permit);
     if (history) sections.push(history);
 
+    // 금액 필터가 걸려 있으면 팝업의 건수·차트·내역이 모두 그 범위 기준임을 알린다.
+    const filterNote = (trade && priceFilterActive())
+        ? `<div class="popup-filter-note"><i class="fa-solid fa-filter"></i> ${escapeHtml(priceRangeLabel())} 거래만 표시</div>`
+        : '';
+
     return `
         <div class="popup-header">
             <h3>${escapeHtml(buildDisplayName(titleSource))}</h3>
             <p>${escapeHtml(titleSource.address)}</p>
         </div>
+        ${filterNote}
         <div class="popup-body">${sections.join('')}</div>
     `;
 }
@@ -1035,7 +1173,7 @@ function hideToast() {
     if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
 }
 
-function showToast({ message, actionLabel, onAction, duration = TOAST_DURATION_MS }) {
+function showToast({ message, actionLabel, onAction, actions, duration = TOAST_DURATION_MS }) {
     hideToast();
     let el = document.getElementById('toast');
     if (!el) {
@@ -1049,13 +1187,18 @@ function showToast({ message, actionLabel, onAction, duration = TOAST_DURATION_M
     text.className = 'toast-text';
     text.textContent = message;
     el.appendChild(text);
-    if (actionLabel && onAction) {
+
+    const buttons = (actions && actions.length)
+        ? actions
+        : (actionLabel && onAction ? [{ label: actionLabel, onClick: onAction }] : []);
+    buttons.forEach(action => {
         const btn = document.createElement('button');
         btn.className = 'toast-action';
-        btn.textContent = actionLabel;
-        btn.addEventListener('click', () => { hideToast(); onAction(); });
+        btn.textContent = action.label;
+        btn.addEventListener('click', () => { hideToast(); action.onClick(); });
         el.appendChild(btn);
-    }
+    });
+
     el.classList.add('show');
     toastTimer = setTimeout(hideToast, duration);
 }
@@ -1198,6 +1341,15 @@ function isChosungOnly(str) {
 const searchInput = document.getElementById('searchInput');
 const searchResults = document.getElementById('searchResults');
 
+// 금액 입력창에서 Enter를 누르면 바로 적용
+['priceMinInput', 'priceMaxInput'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); applyPriceFromInputs(); }
+    });
+});
+
 searchInput.addEventListener('input', function(e) {
     const query = e.target.value.trim();
     if (query.length < 2) {
@@ -1266,26 +1418,37 @@ function moveToPoint(lat, lng, label) {
         return;
     }
 
-    // 현재 기간 필터에 이 단지의 거래가 없으면 예전에는 팝업 없이 빈 지도로 날아가 버렸다.
-    // 왜 안 보이는지, 다른 기간으로는 볼 수 있는지를 안내한다.
+    // 현재 기간·금액 필터에 이 단지의 거래가 없으면 예전에는 팝업 없이 빈 지도로 날아가 버렸다.
+    // 기간 때문인지 금액 때문인지 구분해 안내하고, 바로 풀 수 있는 방법을 버튼으로 준다.
     const namePart = label ? `${label} · ` : '';
+    // 금액 필터는 실거래에만 적용되므로 허가 모드에서는 기간 안내만 한다.
+    const priceActive = currentMode === 'trade' && priceFilterActive();
+    const range = priceRangeLabel();
+    const inPeriod = recordsInPeriodForKey(key);      // 기간만 적용(금액 무관)
+    const inRange = filterByPrice(inPeriod);          // 기간 + 금액
     const info = newestDateForKey(key);
     focusMarker(lat, lng);
 
-    if (info.daysAgo != null && info.daysAgo <= 90) {
+    if (priceActive && inPeriod.length && !inRange.length) {
         showToast({
-            message: `${namePart}선택한 ${periodBefore}일 내 거래가 없습니다 (${info.dateText} 거래)`,
-            actionLabel: '90일로 보기',
-            onAction: () => {
-                setPeriod('90', document.getElementById('btn90'));
-                focusMarker(lat, lng);
-            },
+            message: `${namePart}${range} 범위 밖 거래만 있습니다 (기간 내 ${inPeriod.length}건${info.dateText ? ' · 최근 ' + info.dateText : ''})`,
+            actions: [{ label: '금액 필터 초기화', onClick: () => { resetPriceFilter(); focusMarker(lat, lng); } }],
         });
-    } else {
-        showToast({
-            message: `${namePart}최근 90일 내 거래가 없습니다${info.dateText ? ` (마지막 ${info.dateText})` : ''}`,
-        });
+        return;
     }
+
+    const actions = [];
+    if (info.daysAgo != null && info.daysAgo <= 90) {
+        actions.push({ label: '90일로 보기', onClick: () => { setPeriod('90', document.getElementById('btn90')); focusMarker(lat, lng); } });
+    }
+    if (priceActive) {
+        actions.push({ label: '금액 필터 초기화', onClick: () => { resetPriceFilter(); focusMarker(lat, lng); } });
+    }
+    showToast({
+        message: `${namePart}선택한 ${periodBefore}일${priceActive ? '·' + range : ''} 조건에 거래가 없습니다`
+            + (info.dateText ? ` (마지막 ${info.dateText})` : ''),
+        actions,
+    });
 }
 
 // 검색 결과가 현재 기간에는 없을 때 어느 기간까지 볼 수 있는지 찾는다.
@@ -1304,6 +1467,14 @@ function newestDateForKey(key) {
         daysAgo: getDaysDiff(ref, newest),
         dateText: `${newest.getFullYear()}.${pad(newest.getMonth() + 1)}.${pad(newest.getDate())}`,
     };
+}
+
+// 현재 기간 필터 안에서 이 좌표의 거래(금액 필터는 적용하지 않음)
+function recordsInPeriodForKey(key) {
+    const ref = currentMode === 'trade' ? tradeLastUpdated : permitLastUpdated;
+    const period = currentMode === 'trade' ? currentPeriod : effectivePermitPeriod(currentPeriod);
+    return filterByPeriod(activeRawData(), ref, period)
+        .filter(d => d.lat && d.lng && keyOf(d.lat, d.lng) === key);
 }
 
 function parseDateString(dateStr) {

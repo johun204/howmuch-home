@@ -34,10 +34,64 @@ body { margin: 0; padding: 0; font-family: 'Noto Sans KR', sans-serif; -webkit-t
 .filter-btn {
     border: none; background: transparent; padding: 0 12px;
     border-radius: 20px; cursor: pointer; font-weight: 600; font-size: 13px;
-    color: #555; transition: 0.2s; white-space: nowrap; flex: 1;
+    color: #555; transition: 0.2s; white-space: nowrap; flex: 1; min-width: 0;
 }
 .filter-btn:hover { background: #f1f1f1; }
 .filter-btn.active { background: #2c3e50; color: white; box-shadow: 0 2px 5px rgba(0,0,0,0.2); }
+
+/* 금액 범위 필터 버튼(기간 버튼과 검색 버튼 사이) */
+.price-trigger-btn {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 4px;
+    border: none; background: transparent; border-radius: 20px; cursor: pointer;
+    padding: 0 8px; font-weight: 600; font-size: 12px; color: #555;
+    white-space: nowrap; transition: 0.2s;
+}
+.price-trigger-btn:hover { background: #f1f1f1; }
+.price-trigger-btn.active { background: #16a085; color: #fff; box-shadow: 0 2px 5px rgba(0,0,0,0.2); }
+.price-trigger-btn.active:hover { background: #12876e; }
+.price-trigger-btn.not-applicable { opacity: 0.45; }
+
+/* 금액 범위 패널 */
+.price-panel {
+    position: absolute; top: 55px; left: 0; width: 100%;
+    background: #fff; border-radius: 14px; padding: 12px 14px 13px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.18);
+    box-sizing: border-box; display: none; z-index: 1100;
+}
+.price-panel.show { display: block; }
+.price-panel-head { font-size: 13px; font-weight: 700; color: #2c3e50; margin-bottom: 8px; }
+.price-unit-note { font-size: 11px; font-weight: 500; color: #888; }
+.price-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.price-chip {
+    border: 1px solid #dfe6e9; background: #f8f9fa; color: #555;
+    border-radius: 14px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.price-chip:hover { background: #eef6fc; border-color: #b9dcf3; color: #2479ac; }
+.price-inputs { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.price-input {
+    flex: 1; min-width: 0; box-sizing: border-box; height: 38px;
+    border: 1px solid #dfe6e9; border-radius: 10px;
+    padding: 0 10px; font-size: 14px; font-weight: 600; color: #2c3e50; outline: none;
+}
+.price-input:focus { border-color: #2c8ec9; box-shadow: 0 0 0 2px rgba(44,142,201,0.15); }
+.price-tilde { color: #888; font-size: 13px; }
+.price-input-unit { color: #555; font-size: 13px; font-weight: 600; }
+.price-actions { display: flex; gap: 8px; }
+.price-reset-btn, .price-apply-btn {
+    flex: 1; height: 38px; border: none; border-radius: 10px;
+    font-size: 13px; font-weight: 700; cursor: pointer;
+}
+.price-reset-btn { background: #f1f3f5; color: #555; }
+.price-reset-btn:hover { background: #e9ecef; }
+.price-apply-btn { background: #16a085; color: #fff; }
+.price-apply-btn:hover { background: #12876e; }
+
+/* 좁은 화면(모바일)에서 기간 버튼 + 금액 + 검색이 한 줄을 넘지 않게 */
+@media (max-width: 400px) {
+    .filter-btn { padding: 0 5px; font-size: 12px; }
+    .price-trigger-btn { padding: 0 5px; font-size: 11px; gap: 3px; }
+    .search-trigger-btn { width: 32px; height: 32px; font-size: 14px; }
+}
 
 .search-trigger-btn {
     width: 36px; height: 36px; border-radius: 50%; border: none;
@@ -145,6 +199,9 @@ body { margin: 0; padding: 0; font-family: 'Noto Sans KR', sans-serif; -webkit-t
     padding: 10px; background: #f1f1f1; border-bottom: 1px solid #ddd;
     display: flex; align-items: center; cursor: pointer; font-size: 13px; font-weight: bold; color: #555;
 }
+.ranking-empty { padding: 28px 18px; text-align: center; color: #777; font-size: 13px; line-height: 1.5; }
+.ranking-empty p { margin: 0 0 12px; }
+.ranking-empty .load-more-btn { border-radius: 10px; background: #eef6fc; color: #2479ac; }
 
 
 /* --- 4. 하단 요소 --- */
@@ -257,6 +314,11 @@ body { margin: 0; padding: 0; font-family: 'Noto Sans KR', sans-serif; -webkit-t
 .popup-header p { margin: 5px 0 0; font-size: 12px; opacity: 0.8; }
 .popup-body { padding: 12px 15px; max-height: 320px; overflow-y: auto; }
 .stat-row { display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 14px; }
+
+.popup-header .popup-filter-note, .popup-filter-note {
+    display: block; background: #eef6fc; color: #2479ac;
+    font-size: 11px; font-weight: 700; padding: 6px 15px;
+}
 
 /* 실거래가/토지거래허가 섹션을 팝업 하나 안에 같이 보여줄 때 구분선 겸 여백 */
 .popup-section + .popup-section { margin-top: 14px; padding-top: 14px; border-top: 1px solid #eee; }

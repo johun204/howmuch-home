@@ -23,6 +23,7 @@ from main import (
 )
 
 APP_JS = (Path(__file__).parent / 'app.js').read_text(encoding='utf-8')
+INDEX_HTML = (Path(__file__).parent / 'index.html').read_text(encoding='utf-8')
 STYLE_CSS = (Path(__file__).parent / 'style.css').read_text(encoding='utf-8')
 
 
@@ -841,6 +842,92 @@ def test_fetch_address_geocode_requires_matching_jibun():
             return await main.fetch_address_geocode(None, ADDR)
 
     assert asyncio.run(run()) is None
+
+
+# ==================== 신규: 금액(억원) 필터 ==================== #
+def test_trades_deal_amount_is_in_ten_thousand_won_units():
+    # 프론트는 dealAmount를 만원 단위로 보고 /10000 해서 억으로 쓴다. 데이터가 실제로 그 단위인지 확인.
+    data = json.loads((Path(__file__).parent / 'data' / 'trades.json').read_text(encoding='utf-8'))['data']
+    amounts = [float(str(t['dealAmount']).replace(',', '')) for t in data[:3000]]
+    in_eok = [a / 10000 for a in amounts]
+    assert min(in_eok) > 0.2
+    assert max(in_eok) < 400
+    # 서울·경기 아파트 실거래의 대부분이 0.5억~60억 범위에 있어야 단위가 맞다
+    within = [v for v in in_eok if 0.5 <= v <= 60]
+    assert len(within) >= len(in_eok) * 0.9
+
+
+def test_permits_have_no_price_field():
+    # 금액 필터는 금액 정보가 있는 데이터에만 적용한다(허가는 금액 없음).
+    data = json.loads((Path(__file__).parent / 'data' / 'permits.json').read_text(encoding='utf-8'))['data']
+    assert data
+    assert all('dealAmount' not in record for record in data[:500])
+
+
+def test_frontend_price_filter_applies_to_trade_records_only():
+    body = _js_block('function recomputeAggregates(', 'function refreshAfterFilterChange(')
+    assert 'filterByPrice(tradeRecords)' in body
+    permit_line = [line for line in body.splitlines() if 'aggregatedPermitData' in line][0]
+    assert 'filterByPrice' not in permit_line
+
+
+def test_frontend_price_filter_skips_records_without_amount():
+    body = _js_block('function filterByPrice(', 'function formatEok(')
+    assert 'recordPriceUk(item)' in body
+    assert 'if (uk == null) return false;' in body
+
+    conversion = _js_block('function recordPriceUk(', 'function filterByPrice(')
+    assert 'num / 10000' in conversion          # 만원 → 억
+    assert 'replace(/[^0-9.]/g' in conversion    # "90,000" 같은 콤마 제거
+
+
+def test_frontend_price_state_refreshes_map_clusters_and_ranking():
+    body = _js_block('function setPriceRange(', 'function applyPricePreset(')
+    assert 'refreshAfterFilterChange()' in body
+    refresh = _js_block('function refreshAfterFilterChange(', 'function setPeriod(')
+    for call in ['renderMarkers(', 'updateChoropleths(', 'renderRankingContent(', 'updateLastUpdatedLabel(']:
+        assert call in refresh
+
+
+def test_frontend_price_filter_marks_permit_mode_not_applicable():
+    body = _js_block('function togglePricePanel(', 'function closePricePanel(')
+    assert "currentMode === 'permit'" in body
+    assert 'showToast' in body
+
+
+def test_frontend_price_panel_ui_exists():
+    for snippet in ['id="priceMinInput"', 'id="priceMaxInput"', 'applyPricePreset(10, 20)',
+                    'resetPriceFilter()', 'applyPriceFromInputs()', 'id="priceTrigger"']:
+        assert snippet in INDEX_HTML
+    assert '임의' not in INDEX_HTML
+
+
+def test_frontend_popup_notes_active_price_range():
+    body = _js_block('function buildPopupContent(', 'let markerPointsByKey')
+    assert 'priceRangeLabel()' in body
+    assert 'popup-filter-note' in body
+
+
+def test_frontend_search_guidance_mentions_price_filter():
+    body = _js_block('function moveToPoint(', 'function newestDateForKey(')
+    assert 'priceRangeLabel()' in body
+    assert '금액 필터 초기화' in body
+    assert 'recordsInPeriodForKey(key)' in body
+
+
+def test_frontend_styles_define_price_panel():
+    assert '.price-panel.show' in STYLE_CSS
+    assert '.price-trigger-btn.active' in STYLE_CSS
+    assert '.price-apply-btn' in STYLE_CSS
+    assert '@media (max-width: 400px)' in STYLE_CSS
+
+
+def test_frontend_ranking_shows_empty_state_for_price_filter():
+    body = _js_block('function renderRankingContent(', 'function renderOverallRanking(')
+    assert 'ranking-empty' in body
+    assert '금액 필터 초기화' in body
+    assert 'resetPriceFilter()' in body
+    assert '.ranking-empty' in STYLE_CSS
 
 if __name__ == "__main__":
     # 테스트 목록을 손으로 관리하지 않고 pytest로 모아서 실행한다
