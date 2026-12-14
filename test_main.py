@@ -2,7 +2,9 @@ import asyncio
 import json
 import os
 import tempfile
+import xml.etree.ElementTree as ET
 from datetime import date
+from pathlib import Path
 from unittest.mock import patch
 
 import aiohttp
@@ -19,6 +21,9 @@ from main import (
     compute_permit_safe_days,
     save_data,
 )
+
+APP_JS = (Path(__file__).parent / 'app.js').read_text(encoding='utf-8')
+STYLE_CSS = (Path(__file__).parent / 'style.css').read_text(encoding='utf-8')
 
 
 def test_pick_best_document_prefers_apartment():
@@ -435,33 +440,410 @@ def test_save_data_writes_empty_result_when_no_existing_data():
         assert saved['data'] == []
 
 
+# ==================== 신규: 지오코딩 품질 ==================== #
+def test_select_geocode_document_prefers_apartment_at_matching_jibun():
+    # 편의점(CS2)이 같이 나와도 같은 지번의 아파트 문서가 있으면 아파트 이름·좌표를 쓴다.
+    docs = [
+        {'place_name': 'CU 중계매점', 'category_name': '가정,생활 > 편의점', 'category_group_code': 'CS2',
+         'address_name': '서울특별시 노원구 중계동 504-1', 'y': '37.61', 'x': '127.07'},
+        {'place_name': '중계그린아파트', 'category_name': '부동산 > 아파트', 'category_group_code': '',
+         'address_name': '서울특별시 노원구 중계동 504-1', 'y': '37.62', 'x': '127.08'},
+    ]
+    doc, trusted = main.select_geocode_document(docs, '서울특별시 노원구 중계동 504-1')
+    assert doc['place_name'] == '중계그린아파트'
+    assert trusted is True
+
+
+def test_select_geocode_document_keeps_coordinate_but_drops_facility_name():
+    # 지번은 맞지만 아파트가 없으면 좌표만 쓰고 이름은 비운다(중개소 이름이 단지명처럼 노출되던 문제).
+    docs = [{
+        'place_name': '한양공인중개사', 'category_name': '부동산 > 부동산중개', 'category_group_code': 'AG2',
+        'address_name': '서울특별시 노원구 중계동 503', 'y': '37.6', 'x': '127.0',
+    }]
+    doc, trusted = main.select_geocode_document(docs, '서울특별시 노원구 중계동 503')
+    assert doc is docs[0]
+    assert trusted is False
+
+
+def test_select_geocode_document_rejects_other_jibun():
+    docs = [{
+        'place_name': '래미안아파트', 'category_name': '부동산 > 아파트',
+        'address_name': '서울특별시 노원구 중계동 111', 'y': '37.6', 'x': '127.0',
+    }]
+    doc, trusted = main.select_geocode_document(docs, '서울특별시 노원구 중계동 504-1')
+    assert doc is None
+    assert trusted is False
+
+
+def test_select_geocode_document_does_not_match_jibun_inside_another_number():
+    docs = [{
+        'place_name': '래미안아파트', 'category_name': '부동산 > 아파트',
+        'address_name': '서울특별시 노원구 중계동 1503', 'y': '37.6', 'x': '127.0',
+    }]
+    doc, _ = main.select_geocode_document(docs, '서울특별시 노원구 중계동 503')
+    assert doc is None
+
+
+def test_select_geocode_document_ignores_nameless_empty_result():
+    assert main.select_geocode_document([], '서울특별시 노원구 중계동 503') == (None, False)
+
+
+def test_clean_place_name_removes_move_in_schedule():
+    assert main.clean_place_name('힐스테이트메디알레아파트 (2026년10월예정)') == '힐스테이트메디알레아파트'
+    assert main.clean_place_name('중계그린아파트') == '중계그린아파트'
+
+
+def test_is_residential_category_excludes_facilities():
+    assert main.is_residential_category('부동산 > 아파트') is True
+    assert main.is_residential_category('부동산 > 주거시설') is True
+    assert main.is_residential_category('가정,생활 > 편의점') is False
+    assert main.is_residential_category('부동산 > 부동산중개') is False
+
+
+def test_jibun_and_dong_are_parsed_from_address():
+    assert main._jibun_and_dong_from_address('서울특별시 노원구 중계동 504-1') == ('504-1', '중계동')
+    assert main._jibun_and_dong_from_address('경기도 성남시 분당구 정자동 산 12-3') == ('12-3', '정자동')
+
+
+# ==================== 신규: 지오코딩 캐시 재시도(TTL) ==================== #
+ADDR = '서울특별시 노원구 중계동 503'
+
+
+def test_cached_geocode_result_returns_ok_entry_from_legacy_cache():
+    cache = {ADDR: ['무악아파트', '37.1', '127.1']}
+    assert main.cached_geocode_result(ADDR, cache) == ('무악아파트', '37.1', '127.1')
+
+
+def test_cached_geocode_result_requeries_legacy_failure():
+    # 예전 캐시의 (None, None, None) 영구 블랙리스트는 한 번 다시 시도한다.
+    assert main.cached_geocode_result(ADDR, {ADDR: [None, None, None]}) is None
+
+
+def test_cached_geocode_result_honours_failed_retry_ttl():
+    fresh = {ADDR: {'status': 'failed', 'reason': 'no_match', 'at': main._now_kst_text()}}
+    assert main.cached_geocode_result(ADDR, fresh) == (None, None, None)
+
+    stale = {ADDR: {'status': 'failed', 'reason': 'no_match', 'at': '2026-01-01 00:00:00'}}
+    assert main.cached_geocode_result(ADDR, stale) is None
+
+
+def test_cached_geocode_result_requeries_suspicious_legacy_name():
+    cache = {ADDR: ['한양공인중개사', '37.6', '127.0']}
+    assert main.cached_geocode_result(ADDR, cache) is None
+
+
+def test_cached_geocode_result_keeps_untrusted_name_as_noname():
+    cache = {ADDR: {'status': 'ok', 'name': None, 'lat': '37.6', 'lng': '127.0',
+                    'name_trusted': False, 'at': main._now_kst_text()}}
+    assert main.cached_geocode_result(ADDR, cache) == (None, '37.6', '127.0')
+
+
+def test_get_lat_lon_records_status_and_reuses_cache():
+    calls = {'n': 0}
+    documents = [{
+        'place_name': '중계그린아파트', 'category_name': '부동산 > 아파트',
+        'address_name': '서울특별시 노원구 중계동 503', 'y': '37.6', 'x': '127.0',
+    }]
+
+    async def fake_fetch_post(session, url, data=None, json_body=None, headers=None, max_retries=0):
+        calls['n'] += 1
+        return json.dumps({'documents': documents})
+
+    cache = {}
+
+    async def run():
+        with patch('main.fetch_post', new=fake_fetch_post):
+            first = await main.get_lat_lon(None, ADDR, cache)
+            second = await main.get_lat_lon(None, ADDR, cache)
+            return first, second
+
+    first, second = asyncio.run(run())
+    assert first == ('중계그린아파트', '37.6', '127.0')
+    assert second == first
+    assert calls['n'] == 1  # 두 번째는 캐시
+    assert cache[ADDR]['status'] == 'ok'
+    assert cache[ADDR]['name_trusted'] is True
+
+
+def test_get_lat_lon_stores_failed_entry_with_timestamp():
+    async def fake_fetch_post(session, url, data=None, json_body=None, headers=None, max_retries=0):
+        return json.dumps({'documents': []})
+
+    cache = {}
+
+    async def run():
+        with patch('main.fetch_post', new=fake_fetch_post):
+            return await main.get_lat_lon(None, ADDR, cache)
+
+    assert asyncio.run(run()) == (None, None, None)
+    assert cache[ADDR]['status'] == 'failed'
+    assert cache[ADDR]['at']
+
+
+def test_geocode_permit_records_falls_back_to_address_label():
+    # 아파트가 아닌 카테고리라 이름을 못 쓰는 경우에도 허가 레코드를 버리지 않고 '동 지번'으로 표시한다.
+    async def fake_get_lat_lon(session, address, cache):
+        return None, 37.1, 127.1
+
+    records = [{'ADDRESS': '서울특별시 종로구 무악동 1', 'HNDL_YMD': '20260801', 'SGG_CD': '11110'}]
+    stats = {'api_call': 0, 'cache_hit': 0}
+
+    async def run():
+        with patch('main.get_lat_lon', new=fake_get_lat_lon):
+            return await main.geocode_permit_records(None, records, {}, stats, asyncio.Semaphore(2))
+
+    result = asyncio.run(run())
+    assert len(result) == 1
+    assert result[0]['place_name'] == '무악동 1'
+
+
+# ==================== 신규: 수집 실패 상태 메타 ==================== #
+def _response_root(total_count=None, items_xml=''):
+    total_xml = f'<totalCount>{total_count}</totalCount>' if total_count is not None else ''
+    return ET.fromstring(
+        '<response><header><resultCode>000</resultCode></header>'
+        f'<body>{total_xml}<items>{items_xml}</items></body></response>'
+    )
+
+
+def test_fetch_all_apt_trade_data_reports_failure_when_first_page_fails():
+    async def fake_fetch_page(*args, **kwargs):
+        return None, []
+
+    async def run():
+        with patch('main.fetch_page', new=fake_fetch_page):
+            return await main.fetch_all_apt_trade_data(None, asyncio.Semaphore(1), 'key', '11110', '202612')
+
+    items, ok = asyncio.run(run())
+    assert items == []
+    assert ok is False
+
+
+def test_fetch_all_apt_trade_data_treats_empty_response_as_success():
+    # "그 달 거래가 없는 구"와 "응답 실패"를 구분해야 부분 실패를 정확히 기록할 수 있다.
+    root = _response_root(total_count=0)
+
+    async def fake_fetch_page(*args, **kwargs):
+        return root, []
+
+    async def run():
+        with patch('main.fetch_page', new=fake_fetch_page):
+            return await main.fetch_all_apt_trade_data(None, asyncio.Semaphore(1), 'key', '11110', '202612')
+
+    items, ok = asyncio.run(run())
+    assert items == []
+    assert ok is True
+
+
+def test_fetch_all_apt_trade_data_marks_partial_page_failure():
+    root = _response_root(total_count=2000, items_xml='<item><aptNm>A</aptNm></item>')
+
+    async def fake_fetch_page(session, semaphore, url, params):
+        if params['pageNo'] == '1':
+            return root, [{'aptNm': 'A'}]
+        return None, []
+
+    async def run():
+        with patch('main.fetch_page', new=fake_fetch_page):
+            return await main.fetch_all_apt_trade_data(None, asyncio.Semaphore(1), 'key', '11110', '202612')
+
+    items, ok = asyncio.run(run())
+    assert items == [{'aptNm': 'A'}]
+    assert ok is False
+
+
+def test_classify_collection_status():
+    assert main.classify_collection_status(
+        {'data': [1], 'failed_districts': [], 'district_count': 72}) == 'ok'
+    assert main.classify_collection_status(
+        {'data': [1], 'failed_districts': [{'code': '11215'}], 'district_count': 72}) == 'partial'
+    assert main.classify_collection_status(
+        {'data': [], 'failed_districts': [{'code': '11215'}], 'district_count': 72}) == 'failed'
+    assert main.classify_collection_status(
+        {'data': [1], 'failed_districts': [{'code': 'a'}, {'code': 'b'}], 'district_count': 2}) == 'failed'
+
+
+def test_save_data_records_failed_status_and_keeps_previous_data():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, 'trades.json')
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump({
+                'last_updated': '2026-12-13 21:17:12',
+                'last_success_at': '2026-12-13 21:17:12',
+                'data': [{'address': 'A', 'date': '20261211', 'sggCd': '11110'}],
+            }, f)
+
+        save_data(path, [], meta={
+            'status': 'failed',
+            'failed_districts': [{'code': '11215', 'name': '서울특별시 광진구', 'reason': 'request_failed'}],
+            'last_attempt_at': '2026-12-15 09:00:00',
+        })
+
+        with open(path, encoding='utf-8') as f:
+            saved = json.load(f)
+
+    assert saved['data'] == [{'address': 'A', 'date': '20261211', 'sggCd': '11110'}]
+    assert saved['last_updated'] == '2026-12-13 21:17:12'   # 실제 데이터 갱신 시각은 유지
+    assert saved['status'] == 'failed'
+    assert saved['last_attempt_at'] == '2026-12-15 09:00:00'
+    assert saved['last_success_at'] == '2026-12-13 21:17:12'
+    assert saved['failed_districts'][0]['name'] == '서울특별시 광진구'
+    assert saved['latest_deal_date'] == '20261211'
+
+
+def test_save_data_merges_previous_records_of_failed_districts():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, 'trades.json')
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump({'last_updated': '2026-12-13 21:17:12', 'data': [
+                {'address': '광진 A', 'date': '20261201', 'sggCd': '11215'},
+                {'address': '광진 B', 'date': '20261202', 'sggCd': '11215'},
+                {'address': '종로 C', 'date': '20261203', 'sggCd': '11110'},
+            ]}, f)
+
+        new_data = [{'address': '종로 C2', 'date': '20261212', 'sggCd': '11110'}]
+        save_data(path, new_data, meta={
+            'status': 'partial',
+            'failed_sgg_cds': ['11215'],
+            'dedupe_fields': main.TRADE_DEDUPE_FIELDS,
+        })
+
+        with open(path, encoding='utf-8') as f:
+            saved = json.load(f)
+
+    addresses = [r['address'] for r in saved['data']]
+    assert addresses == ['종로 C2', '광진 A', '광진 B']   # 성공 구는 새 결과만, 실패 구는 이전 데이터 유지
+
+
+def test_merge_dataset_records_drops_overlapping_duplicates():
+    existing = [{'address': 'A', 'date': '20261201', 'floor': '3', 'excluUseAr': '84.9',
+                 'dealAmount': '90,000', 'sggCd': '11215'}]
+    new = [{'address': 'A', 'date': '20261201', 'floor': '3', 'excluUseAr': '84.9',
+            'dealAmount': '90,000', 'sggCd': '11215'}]
+    merged = main.merge_dataset_records(
+        existing, new, ['11215'], dedupe_fields=main.TRADE_DEDUPE_FIELDS)
+    assert len(merged) == 1
+
+
+def test_merge_dataset_records_prunes_records_older_than_keep_days():
+    existing = [{'address': 'old', 'date': '20260101', 'sggCd': '11215'},
+                {'address': 'recent', 'date': '20261210', 'sggCd': '11215'}]
+    merged = main.merge_dataset_records(
+        existing, [], ['11215'], dedupe_fields=main.TRADE_DEDUPE_FIELDS,
+        keep_days=120, today=date(2026, 12, 15))
+    assert [r['address'] for r in merged] == ['recent']
+
+
+def test_latest_record_date_ignores_bad_values():
+    assert main.latest_record_date([{'date': '20261201'}, {'date': '20261211'}, {'date': None}]) == '20261211'
+    assert main.latest_record_date([]) == ''
+
+
+def test_write_github_step_summary_appends(tmp_path, monkeypatch):
+    path = tmp_path / 'summary.md'
+    monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(path))
+    main.write_github_step_summary(['### 아파트핀 수집 결과', '- 실거래 상태: **failed**'])
+    text = path.read_text(encoding='utf-8')
+    assert '아파트핀 수집 결과' in text
+    assert '**failed**' in text
+
+
+# ==================== 신규: 프론트엔드 회귀 가드 ==================== #
+def _js_block(start, end):
+    return APP_JS.split(start)[1].split(end)[0]
+
+
+def test_frontend_refreshes_cluster_counts_after_period_change():
+    body = _js_block('function renderMarkers(', 'function activeRawData(')
+    assert 'refreshClusters(' in body
+    assert 'function refreshClusters(' in APP_JS
+
+
+def test_frontend_builds_popup_content_lazily_on_open():
+    create = _js_block('function createMarker(', 'function syncMarkersInView(')
+    assert "marker.bindPopup(''" in create          # 생성 시점에는 내용을 만들지 않는다
+    assert 'buildPopupContent' not in create
+    assert "marker.on('popupopen'" in create
+    assert 'function preparePopup(' in APP_JS
+    assert 'buildPopupContent(marker._popupKey)' in APP_JS
+
+
+def test_frontend_markers_are_created_only_at_marker_zoom():
+    body = _js_block('function renderMarkers(', 'function activeRawData(')
+    assert 'if (map.getZoom() >= MARKER_MIN_ZOOM) syncMarkersInView(' in body
+    assert 'getBufferedViewBounds()' in _js_block('function syncMarkersInView(', 'function refreshClusters(')
+
+
+def test_frontend_popup_reserves_space_for_top_bar():
+    assert 'autoPanPaddingTopLeft' in APP_JS
+    assert 'function popupTopPadding(' in APP_JS
+    assert 'function ensurePopupBelowTopBar(' in APP_JS
+
+
+def test_frontend_gps_zoom_reaches_marker_tier():
+    assert 'maxZoom: MARKER_MIN_ZOOM + 1' in APP_JS
+    assert "map.on('locationerror'" in APP_JS
+
+
+def test_frontend_search_without_marker_shows_guide_toast():
+    body = _js_block('function moveToPoint(', 'function newestDateForKey(')
+    assert 'showToast(' in body
+    assert '90일로 보기' in body
+    assert 'markerPointsByKey[key]' in body
+
+
+def test_frontend_shows_collection_status_badge():
+    assert 'function buildLastUpdatedStatus(' in APP_JS
+    assert "status === 'failed'" in APP_JS
+    assert "status === 'partial'" in APP_JS
+    assert "' lu-' + detail.tone" in APP_JS
+
+
+def test_frontend_styles_define_status_badge_and_toast():
+    assert '.last-updated.lu-failed' in STYLE_CSS
+    assert '.last-updated.lu-warn' in STYLE_CSS
+    assert '.toast.show' in STYLE_CSS
+
+
+
+
+def test_get_lat_lon_falls_back_to_address_search_for_new_construction():
+    # 새로 허가받은 단지는 카카오에 장소로 등록되어 있지 않을 수 있다. 키워드 검색이 비어도
+    # 지번 주소로 좌표를 얻어 레코드를 살린다(이름은 비우고 주소/단지명으로 표시).
+    async def fake_fetch_post(session, url, data=None, json_body=None, headers=None, max_retries=0):
+        if 'keyword' in url:
+            return json.dumps({'documents': []})
+        return json.dumps({'documents': [{
+            'address': {'address_name': '서울특별시 노원구 중계동 503'},
+            'y': '37.63', 'x': '127.09',
+        }]})
+
+    cache = {}
+
+    async def run():
+        with patch('main.fetch_post', new=fake_fetch_post):
+            return await main.get_lat_lon(None, ADDR, cache)
+
+    assert asyncio.run(run()) == (None, '37.63', '127.09')
+    assert cache[ADDR]['status'] == 'ok'
+    assert cache[ADDR]['source'] == 'address'
+
+
+def test_fetch_address_geocode_requires_matching_jibun():
+    async def fake_fetch_post(session, url, data=None, json_body=None, headers=None, max_retries=0):
+        return json.dumps({'documents': [{
+            'address': {'address_name': '서울특별시 노원구 중계동 1503'},
+            'y': '37.1', 'x': '127.1',
+        }]})
+
+    async def run():
+        with patch('main.fetch_post', new=fake_fetch_post):
+            return await main.fetch_address_geocode(None, ADDR)
+
+    assert asyncio.run(run()) is None
+
 if __name__ == "__main__":
-    test_pick_best_document_prefers_apartment()
-    test_pick_best_document_falls_back_to_residential()
-    test_pick_best_document_falls_back_to_realestate()
-    test_pick_best_document_falls_back_to_first()
-    test_pick_best_document_empty_list()
-    test_target_deal_months_within_year()
-    test_target_deal_months_crosses_year_boundary()
-    test_parse_xml_items_success()
-    test_parse_xml_items_api_error_raises()
-    test_fetch_page_survives_connection_timeout()
-    test_fetch_page_retries_on_timeout_then_succeeds()
-    test_fetch_post_retries_on_timeout_then_succeeds()
-    test_fetch_post_gives_up_after_max_retries()
-    test_save_data_skips_overwrite_when_result_empty_but_existing_data_present()
-    test_save_data_writes_empty_result_when_no_existing_data()
-    test_fetch_page_retries_on_429_then_succeeds()
-    test_fetch_page_gives_up_after_max_retries_on_429()
-    test_fetch_district_permits_reuses_cached_window_and_probes_one_day_wider()
-    test_fetch_district_permits_falls_back_to_full_search_when_cache_stale()
-    test_filter_residential_permits()
-    test_compute_permit_safe_days_uses_the_worst_district()
-    test_compute_permit_safe_days_missing_district_counts_as_zero()
-    test_find_widest_successful_window_finds_exact_boundary()
-    test_find_widest_successful_window_boundary_at_initial_days()
-    test_find_widest_successful_window_never_succeeds()
-    test_geocode_trade_records_dedupes_concurrent_addresses()
-    test_geocode_permit_records_shares_cache_with_trades()
-    test_seoul_districts_is_subset_of_lawd_cd()
-    print("모든 테스트 통과")
+    # 테스트 목록을 손으로 관리하지 않고 pytest로 모아서 실행한다
+    # (예전에는 unittest로 실행하면 0건, 목록이 pytest 수집과 어긋나는 문제가 있었다).
+    import pytest
+    raise SystemExit(pytest.main([__file__, '-q']))

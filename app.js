@@ -24,6 +24,10 @@ function keyOf(lat, lng) {
 const SIGUNGU_MAX_ZOOM = 12;
 const MARKER_MIN_ZOOM = 15;
 const DONG_COUNT_MIN_ZOOM = 14;
+// 팝업이 상단 고정 바(모드 토글 + 기간 필터)에 가려져 닫기(×)를 누를 수 없던 문제를 막기 위한
+// 상단 여백. 고정 바 높이는 화면마다 달라서 popupTopPadding()에서 실제 위치로 계산한다.
+const POPUP_TOP_GAP = 8;
+const TOAST_DURATION_MS = 6000;
 // 기본 화면(줌 11)보다 더 축소하면 라벨이 겹치기 시작하므로 단계적으로 정보를 줄인다:
 // 건수부터 숨기고, 더 축소하면 이름도 숨겨서 색상만 남긴다.
 const SIGUNGU_COUNT_MIN_ZOOM = 10;
@@ -234,6 +238,10 @@ function updateZoomLayers() {
     Object.values(guClusterLayers).forEach(layer => {
         toggleMapLayer(layer, isMarkerTier);
     });
+
+    // 마커는 좌표 집계(줌 11~14) 단계에서는 만들지 않고, 개별 핀이 실제로 보이는 이 단계에서
+    // 화면에 걸치는 것만 만든다(초기에 6,000개 넘는 마커 DOM/SVG를 미리 만들지 않기 위해).
+    if (isMarkerTier) syncMarkersInView();
 }
 
 // moveend는 팬/줌 등 지도 뷰가 바뀌는 모든 경우 끝에 한 번 발생한다(zoomend의 상위 이벤트라
@@ -280,6 +288,11 @@ let tradeLastUpdated = new Date();
 let permitLastUpdated = new Date();
 let tradeLastUpdatedText = '';
 let permitLastUpdatedText = '';
+// 수집 상태 메타(main.py가 trades.json/permits.json에 함께 저장).
+// status('ok'|'partial'|'failed'), failed_districts, last_success_at, last_attempt_at,
+// latest_deal_date, skipped_no_coord 같은 값이 들어있고, 예전 파일에는 없을 수 있다.
+let tradeMeta = {};
+let permitMeta = {};
 // 허가는 구별로 실제 조회 가능한 최대 기간이 다를 수 있어(날짜마다도 바뀜), 코로플레스로
 // 지역을 공정하게 비교하려면 모든 구가 공통으로 보장하는 기간까지만 써야 한다. main.py가
 // 매 실행마다 계산해서 permits.json에 같이 저장해준다.
@@ -322,9 +335,17 @@ async function loadDataset(url) {
     const rawData = (json.data || []).map(item => ({ ...item, dateObj: parseDateString(item.date) }));
     return {
         rawData,
-        lastUpdated: json.last_updated ? new Date(json.last_updated.replace(' ', 'T')) : new Date(),
+        lastUpdated: json.last_updated ? new Date(json.last_updated.replace(' ', 'T') + '+09:00') : new Date(),
         lastUpdatedText: json.last_updated || '',
         safeDays: typeof json.safe_days === 'number' ? json.safe_days : null,
+        meta: {
+            status: json.status || null,
+            failedDistricts: Array.isArray(json.failed_districts) ? json.failed_districts : [],
+            lastSuccessText: json.last_success_at || '',
+            lastAttemptText: json.last_attempt_at || '',
+            latestDate: json.latest_deal_date || '',
+            skippedNoCoord: typeof json.skipped_no_coord === 'number' ? json.skipped_no_coord : null,
+        },
     };
 }
 
@@ -336,18 +357,107 @@ function effectivePermitPeriod(period) {
     return String(Math.min(parseInt(period), permitSafeDays));
 }
 
+// '2026-12-13 21:17:12' -> '12/13 21:17'
+function shortDateTime(text) {
+    if (!text || text.length < 16) return text || '';
+    return `${text.slice(5, 7)}/${text.slice(8, 10)} ${text.slice(11, 16)}`;
+}
+
+function kstTextToDate(text) {
+    if (!text) return null;
+    const d = new Date(String(text).replace(' ', 'T') + '+09:00');
+    return isNaN(d.getTime()) ? null : d;
+}
+
+function hoursSinceText(text) {
+    const d = kstTextToDate(text);
+    if (!d) return null;
+    return Math.max(0, Math.floor((Date.now() - d.getTime()) / 3600000));
+}
+
+function daysSinceDateString(dateStr) {
+    const d = parseDateString(dateStr);
+    if (!d) return null;
+    return Math.max(0, Math.floor((Date.now() - d.getTime()) / 86400000));
+}
+
+// #last-updated 배지: 마지막 갱신 시각만 보이면 수집이 실패해 2일 전 데이터가 최신인 것처럼
+// 보인다. 수집 상태(ok/partial/failed)와 마지막 성공 시각, 최신 계약일을 함께 보여준다.
+function buildLastUpdatedStatus(meta, updatedText) {
+    const status = meta.status;
+    const latestDays = meta.latestDate ? daysSinceDateString(meta.latestDate) : null;
+    const latestNote = meta.latestDate ? `최신 계약 ${formatDate(meta.latestDate)}` : '';
+
+    if (status === 'failed') {
+        const attempt = meta.lastAttemptText ? `${shortDateTime(meta.lastAttemptText)} 시도` : '이번 수집';
+        const success = meta.lastSuccessText || updatedText;
+        return {
+            tone: 'failed',
+            sub: success ? `마지막 성공 ${shortDateTime(success)}` : '이전 데이터 표시 중',
+            mainSuffix: ` · ${attempt}`,
+        };
+    }
+    if (status === 'partial') {
+        const failed = meta.failedDistricts || [];
+        return {
+            tone: 'warn',
+            sub: [`일부 지역 수집 실패${failed.length ? ` (${failed.length}개 구)` : ''}`,
+                latestNote].filter(Boolean).join(' · '),
+        };
+    }
+
+    // 정상이어도 하루 넘게 새 수집이 없었거나(수집이 돌지 않은 날) 최신 계약일이 너무 뒤면 알린다.
+    const attemptHours = hoursSinceText(meta.lastAttemptText || updatedText);
+    if (attemptHours != null && attemptHours >= 30) {
+        const days = Math.floor(attemptHours / 24);
+        return { tone: 'warn', sub: `${days > 0 ? days + '일 넘게 ' : ''}새 수집 없음${latestNote ? ' · ' + latestNote : ''}` };
+    }
+    if (latestDays != null && latestDays > 10) {
+        return { tone: 'warn', sub: `${latestNote} · ${latestDays}일 전` };
+    }
+    return { tone: '', sub: latestNote };
+}
+
 function updateLastUpdatedLabel() {
-    if (currentMode === 'trade') {
-        document.getElementById('last-updated').innerText =
-            tradeLastUpdatedText ? `실거래가 업데이트: ${tradeLastUpdatedText}` : '';
+    const el = document.getElementById('last-updated');
+    const isTrade = currentMode === 'trade';
+    const meta = (isTrade ? tradeMeta : permitMeta) || {};
+    const updatedText = isTrade ? tradeLastUpdatedText : permitLastUpdatedText;
+    const label = isTrade ? '실거래가' : '허가정보';
+
+    let main = updatedText ? `${label} 업데이트: ${updatedText}` : '';
+    let detail = { tone: '', sub: '' };
+
+    if (updatedText || meta.status) {
+        detail = buildLastUpdatedStatus(meta, updatedText);
+        if (meta.status === 'failed') {
+            main = `${label} 수집 실패${detail.mainSuffix || ''}`;
+        }
+    }
+
+    // 허가 모드: 지역 공정 비교를 위해 실제 반영 기간을 줄인 경우 알린다.
+    if (!isTrade && currentPeriod !== 'all' && permitSafeDays != null && parseInt(currentPeriod) > permitSafeDays) {
+        const note = `지역 공정 비교를 위해 최근 ${permitSafeDays}일까지만 반영`;
+        detail.sub = detail.sub ? `${detail.sub} · ${note}` : note;
+    }
+
+    if (!main) {
+        el.style.display = 'none';
+        el.innerHTML = '';
+        el.className = 'last-updated';
         return;
     }
 
-    let label = permitLastUpdatedText ? `허가정보 업데이트: ${permitLastUpdatedText}` : '';
-    if (label && currentPeriod !== 'all' && permitSafeDays != null && parseInt(currentPeriod) > permitSafeDays) {
-        label += ` · 지역 공정 비교를 위해 최근 ${permitSafeDays}일까지만 반영`;
+    el.style.display = '';
+    el.className = `last-updated${detail.tone ? ' lu-' + detail.tone : ''}`;
+    el.innerHTML = `<span class="lu-main">${escapeHtml(main)}</span>`
+        + (detail.sub ? `<span class="lu-sub">${escapeHtml(detail.sub)}</span>` : '');
+    const failed = meta.failedDistricts || [];
+    if (failed.length) {
+        el.title = failed.map(d => `${d.name || d.code}${d.reason ? ' (' + d.reason + ')' : ''}`).join(', ');
+    } else {
+        el.removeAttribute('title');
     }
-    document.getElementById('last-updated').innerText = label;
 }
 
 async function loadAllData() {
@@ -363,10 +473,12 @@ async function loadAllData() {
         allTradeData = trade.rawData;
         tradeLastUpdated = trade.lastUpdated;
         tradeLastUpdatedText = trade.lastUpdatedText;
+        tradeMeta = trade.meta;
 
         allPermitData = permit.rawData;
         permitLastUpdated = permit.lastUpdated;
         permitLastUpdatedText = permit.lastUpdatedText;
+        permitMeta = permit.meta;
         permitSafeDays = permit.safeDays;
 
         updateLastUpdatedLabel();
@@ -388,6 +500,7 @@ function setMode(mode) {
     document.getElementById('modePermit').classList.toggle('active', mode === 'permit');
     selectedDistrict = null;
 
+    map.closePopup();   // 모드가 바뀌면 열려 있던 팝업 내용(차트·내역)은 이전 모드 기준이다
     updateLastUpdatedLabel();
     aggregatedCurrentData = activeAggregatedData();
     renderMarkers(aggregatedCurrentData);
@@ -448,12 +561,16 @@ function renderRankingContent() {
 // 그래서 이동 전에 클러스터 레이어를 먼저 지도에 붙여둔다(최종 줌 결과는 zoomend가 다시 정리한다).
 function focusMarker(lat, lng) {
     const key = keyOf(lat, lng);
-    const target = globalMarkers[key];
+    let entry = globalMarkers[key];
+    if (!entry && markerPointsByKey[key]) {
+        // 화면 밖이라 아직 만들지 않은 마커는 이 시점에 만든다(검색·순위에서 이동할 때).
+        entry = createMarker(markerPointsByKey[key]);
+    }
 
-    if (target) {
-        if (!map.hasLayer(target.clusterGroup)) map.addLayer(target.clusterGroup);
-        target.clusterGroup.zoomToShowLayer(target.marker, function() {
-            target.marker.openPopup();
+    if (entry) {
+        if (!map.hasLayer(entry.clusterGroup)) map.addLayer(entry.clusterGroup);
+        entry.clusterGroup.zoomToShowLayer(entry.marker, function() {
+            entry.marker.openPopup();
         });
     } else {
         map.flyTo([lat, lng], 17, { duration: 1.5 });
@@ -627,6 +744,7 @@ function setPeriod(period, btn) {
     }
 
     currentPeriod = period;
+    map.closePopup();   // 팝업 내용이 이전 기간 기준으로 만들어져 있다
     recomputeAggregates(period);
     aggregatedCurrentData = activeAggregatedData();
     renderMarkers(aggregatedCurrentData);
@@ -885,45 +1003,175 @@ function buildPopupContent(key) {
     `;
 }
 
-// 필터(60/30/7일)나 모드 전환마다 클러스터/마커를 통째로 새로 만들지 않고,
-// 이전에 그려둔 마커를 재사용해 사라진 것만 지우고 새로 생긴 것만 추가한다.
-function renderMarkers(points) {
-    const nextKeys = new Set();
+// 마커는 같은 좌표면 재사용하되, 팝업 내용(차트·통합 내역)은 클릭하는 순간에 만든다.
+// 예전에는 기간 필터를 바꿀 때마다 6,600개 마커 전부의 팝업 HTML을 다시 만들어
+// 전환 한 번에 270ms 넘게 막혔다.
+// 마커 자체도 좌표 집계 단계(줌 11~14)에서는 만들지 않고, 개별 핀이 보이는 줌(15+)에서
+// 화면에 걸치는 것만 만든다.
+let markerPointsByKey = {};
 
+function getClusterGroup(guName) {
+    if (!guClusterLayers[guName]) guClusterLayers[guName] = createClusterGroup();
+    return guClusterLayers[guName];
+}
+
+// 상단 고정 바(.mode-toggle + .top-container) 아래쪽 끝 좌표를 구해, 팝업이 그 밑에서 열리게 한다.
+function popupTopPadding() {
+    let bottom = 0;
+    [document.getElementById('modeToggle'), document.querySelector('.top-container')].forEach(el => {
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        if (rect.height > 0 && rect.bottom > bottom) bottom = rect.bottom;
+    });
+    return Math.round(Math.max(72, bottom + POPUP_TOP_GAP));
+}
+
+// -------------------- 안내 토스트 -------------------- //
+let toastTimer = null;
+
+function hideToast() {
+    const el = document.getElementById('toast');
+    if (el) el.classList.remove('show');
+    if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+}
+
+function showToast({ message, actionLabel, onAction, duration = TOAST_DURATION_MS }) {
+    hideToast();
+    let el = document.getElementById('toast');
+    if (!el) {
+        el = document.createElement('div');
+        el.id = 'toast';
+        el.className = 'toast';
+        document.body.appendChild(el);
+    }
+    el.innerHTML = '';
+    const text = document.createElement('span');
+    text.className = 'toast-text';
+    text.textContent = message;
+    el.appendChild(text);
+    if (actionLabel && onAction) {
+        const btn = document.createElement('button');
+        btn.className = 'toast-action';
+        btn.textContent = actionLabel;
+        btn.addEventListener('click', () => { hideToast(); onAction(); });
+        el.appendChild(btn);
+    }
+    el.classList.add('show');
+    toastTimer = setTimeout(hideToast, duration);
+}
+
+// -------------------- 마커 생성 / 팝업 지연 생성 -------------------- //
+function preparePopup(marker) {
+    if (marker._popupStale) {
+        marker.setPopupContent(buildPopupContent(marker._popupKey));
+        marker._popupStale = false;
+    }
+    // Leaflet은 팝업을 열 때 이 값을 읽어 autoPan 범위를 정한다.
+    const popup = marker.getPopup();
+    if (popup) popup.options.autoPanPaddingTopLeft = L.point(12, popupTopPadding());
+}
+
+// autoPanPaddingTopLeft로 대부분 해결되지만, 화면 맨 위 단지의 팝업은 여전히 상단 바에 걸칠 수
+// 있어 실제 위치를 한 번 더 확인해 필요하면 지도를 조금 내린다(팝업 닫기(×)가 항상 보이게).
+function ensurePopupBelowTopBar(marker) {
+    const popup = marker.getPopup();
+    if (!popup) return;
+    const el = popup.getElement();
+    if (!el) return;
+    const pad = popupTopPadding();
+    const top = el.getBoundingClientRect().top;
+    if (top >= pad) return;
+    // 지도 내용을 아래로 (pad - top)px 내리면 팝업도 같이 내려간다.
+    map.panBy([0, -(pad - top)], { animate: false });
+}
+
+function createMarker(pt) {
+    const key = keyOf(pt.lat, pt.lng);
+    const marker = L.marker([parseFloat(pt.lat), parseFloat(pt.lng)], {
+        icon: buildPinIcon(pt),
+        count: pt.count,
+    });
+    marker._popupKey = key;
+    marker._popupStale = true;
+    marker._iconMode = currentMode;
+
+    // click 핸들러를 bindPopup보다 먼저 걸어야, 팝업이 열리기 전에 내용과 autoPan 여백이 준비된다.
+    marker.on('click', () => { preparePopup(marker); });
+    marker.bindPopup('', {
+        maxWidth: 340,
+        maxHeight: 460,
+        autoPanPaddingTopLeft: L.point(12, popupTopPadding()),
+        autoPanPaddingBottomRight: L.point(12, 16),
+    });
+    marker.on('popupopen', () => {
+        preparePopup(marker);
+        ensurePopupBelowTopBar(marker);
+    });
+
+    const clusterGroup = getClusterGroup(sigunguKeyOf(pt));
+    // 마커 단계에서 새로 만든 구 그룹은 아직 지도에 없을 수 있다(updateZoomLayers가 이미 지나갔을 수 있음).
+    if (map.getZoom() >= MARKER_MIN_ZOOM && !map.hasLayer(clusterGroup)) map.addLayer(clusterGroup);
+    clusterGroup.addLayer(marker);
+    globalMarkers[key] = { marker: marker, clusterGroup: clusterGroup };
+    return globalMarkers[key];
+}
+
+function syncMarkersInView(changedGroups) {
+    const bounds = getBufferedViewBounds();
+    Object.keys(markerPointsByKey).forEach(key => {
+        if (globalMarkers[key]) return;
+        const pt = markerPointsByKey[key];
+        if (!bounds.contains(L.latLng(parseFloat(pt.lat), parseFloat(pt.lng)))) return;
+        const entry = createMarker(pt);
+        if (changedGroups) changedGroups.add(entry.clusterGroup);
+    });
+}
+
+// 클러스터 말풍선 숫자는 자식 마커가 추가/삭제되거나 count 값이 바뀔 때만 다시 계산된다.
+// 바뀐 구 그룹에 refreshClusters()를 반드시 불러야 기간 필터 전환 뒤에도 숫자가 실제와 맞는다.
+function refreshClusters(groups) {
+    (groups || new Set()).forEach(group => {
+        if (group && typeof group.refreshClusters === 'function') group.refreshClusters();
+    });
+}
+
+// 필터(90/60/30/7일)나 모드 전환 시: 지금 기간에 없는 마커는 지우고, 남은 마커는 건수·색만
+// 갱신하고, 새로 보여야 하는 마커는 화면에 걸치는 것만 추가한다.
+function renderMarkers(points) {
+    const nextPoints = {};
     points.forEach(pt => {
         if (!pt.lat || !pt.lng) return;
-        const key = keyOf(pt.lat, pt.lng);
-        nextKeys.add(key);
-
-        const guName = sigunguKeyOf(pt);
-        if (!guClusterLayers[guName]) {
-            guClusterLayers[guName] = createClusterGroup();
-            map.addLayer(guClusterLayers[guName]);
-        }
-
-        const existing = globalMarkers[key];
-        if (existing) {
-            existing.marker.setIcon(buildPinIcon(pt));
-            existing.marker.options.count = pt.count;
-            existing.marker.setPopupContent(buildPopupContent(key));
-            return;
-        }
-
-        const marker = L.marker([pt.lat, pt.lng], {
-            icon: buildPinIcon(pt),
-            count: pt.count
-        });
-        marker.bindPopup(buildPopupContent(key));
-        guClusterLayers[guName].addLayer(marker);
-        globalMarkers[key] = { marker: marker, clusterGroup: guClusterLayers[guName] };
+        nextPoints[keyOf(pt.lat, pt.lng)] = pt;
     });
+    markerPointsByKey = nextPoints;
+
+    const changedGroups = new Set();
 
     Object.keys(globalMarkers).forEach(key => {
-        if (nextKeys.has(key)) return;
-        const { marker, clusterGroup } = globalMarkers[key];
-        clusterGroup.removeLayer(marker);
-        delete globalMarkers[key];
+        const entry = globalMarkers[key];
+        const pt = nextPoints[key];
+        if (!pt) {
+            entry.clusterGroup.removeLayer(entry.marker);
+            delete globalMarkers[key];
+            changedGroups.add(entry.clusterGroup);
+            return;
+        }
+        if (entry.marker.options.count !== pt.count) {
+            entry.marker.options.count = pt.count;
+            entry.marker.setIcon(buildPinIcon(pt));
+            changedGroups.add(entry.clusterGroup);
+        }
+        if (entry.marker._iconMode !== currentMode) {
+            entry.marker.setIcon(buildPinIcon(pt));
+            entry.marker._iconMode = currentMode;
+            changedGroups.add(entry.clusterGroup);
+        }
+        // 이미 만들어 둔 팝업 내용은 기간·모드가 바뀌었으니까 다음 열 때 새로 만든다.
+        entry.marker._popupStale = true;
     });
+
+    if (map.getZoom() >= MARKER_MIN_ZOOM) syncMarkersInView(changedGroups);
+    refreshClusters(changedGroups);
 }
 
 function activeRawData() {
@@ -998,7 +1246,7 @@ searchInput.addEventListener('input', function(e) {
                 <span class="item-name">${escapeHtml(buildDisplayName(item))}</span>
                 <span class="item-addr">${escapeHtml(item.address)}</span>
             `;
-            div.addEventListener('click', () => moveToPoint(item.lat, item.lng));
+            div.addEventListener('click', () => moveToPoint(item.lat, item.lng, buildDisplayName(item)));
             searchResults.appendChild(div);
         });
         searchResults.style.display = 'block';
@@ -1007,10 +1255,55 @@ searchInput.addEventListener('input', function(e) {
     }
 });
 
-function moveToPoint(lat, lng) {
+function moveToPoint(lat, lng, label) {
+    const key = keyOf(lat, lng);
+    const periodBefore = currentPeriod;
     setPeriod(currentPeriod, document.getElementById(`btn${currentPeriod}`));
     toggleSearchMode(false);
+
+    if (markerPointsByKey[key]) {
+        focusMarker(lat, lng);
+        return;
+    }
+
+    // 현재 기간 필터에 이 단지의 거래가 없으면 예전에는 팝업 없이 빈 지도로 날아가 버렸다.
+    // 왜 안 보이는지, 다른 기간으로는 볼 수 있는지를 안내한다.
+    const namePart = label ? `${label} · ` : '';
+    const info = newestDateForKey(key);
     focusMarker(lat, lng);
+
+    if (info.daysAgo != null && info.daysAgo <= 90) {
+        showToast({
+            message: `${namePart}선택한 ${periodBefore}일 내 거래가 없습니다 (${info.dateText} 거래)`,
+            actionLabel: '90일로 보기',
+            onAction: () => {
+                setPeriod('90', document.getElementById('btn90'));
+                focusMarker(lat, lng);
+            },
+        });
+    } else {
+        showToast({
+            message: `${namePart}최근 90일 내 거래가 없습니다${info.dateText ? ` (마지막 ${info.dateText})` : ''}`,
+        });
+    }
+}
+
+// 검색 결과가 현재 기간에는 없을 때 어느 기간까지 볼 수 있는지 찾는다.
+function newestDateForKey(key) {
+    const ref = currentMode === 'trade' ? tradeLastUpdated : permitLastUpdated;
+    let newest = null;
+    activeRawData().forEach(d => {
+        if (!d.lat || !d.lng) return;
+        if (keyOf(d.lat, d.lng) !== key) return;
+        const dd = parseDateString(d.date);
+        if (dd && (!newest || dd > newest)) newest = dd;
+    });
+    if (!newest) return { daysAgo: null, dateText: '' };
+    const pad = n => String(n).padStart(2, '0');
+    return {
+        daysAgo: getDaysDiff(ref, newest),
+        dateText: `${newest.getFullYear()}.${pad(newest.getMonth() + 1)}.${pad(newest.getDate())}`,
+    };
 }
 
 function parseDateString(dateStr) {
@@ -1042,13 +1335,20 @@ function formatToUk(value) {
 }
 
 function moveToCurrentLocation() {
-    map.locate({setView: true, maxZoom: 14});
+    // 마커는 줌 15부터 보인다. 예전 maxZoom 14로는 버튼을 눌렀을 때 마커가 하나도 없는
+    // 동 색칠 화면에 도착해 "내 주변 단지"가 보이지 않았다.
+    map.locate({ setView: true, maxZoom: MARKER_MIN_ZOOM + 1 });
 }
 
 map.on('locationfound', e => {
     gpsLayer.clearLayers();
     L.circle(e.latlng, { radius: e.accuracy / 2, color: '#2ecc71', fillColor: '#2ecc71', fillOpacity: 0.1 }).addTo(gpsLayer);
     L.circleMarker(e.latlng, { radius: 8, color: '#fff', fillColor: '#2ecc71', fillOpacity: 1 }).addTo(gpsLayer);
+});
+
+// 위치 권한 거부·시간 초과에도 아무 반응이 없던 문제
+map.on('locationerror', () => {
+    showToast({ message: '현재 위치를 가져오지 못했습니다. 위치 권한을 허용했는지 확인해 주세요.' });
 });
 
 async function init() {
