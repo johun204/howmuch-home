@@ -235,7 +235,7 @@ test('areaBand/formatArea는 전용면적을 84㎡형 구간과 정확 표기로
     assert.strictEqual(P.areaBand(59.97), 59);
     assert.strictEqual(P.areaBand(null), null);
     assert.strictEqual(P.formatBand(84), '84㎡');
-    assert.strictEqual(P.formatArea(84.858), '84.9㎡');
+    assert.strictEqual(P.formatArea(84.858), '84.86㎡');
     assert.strictEqual(P.formatArea(84), '84㎡');
 });
 
@@ -316,14 +316,21 @@ test('pinContent는 핀에 넣을 면적·가격·단지명을 만든다', () =>
     assert.strictEqual(permit.main, '2건');
 });
 
-test('sortPoints는 거래 많은 순·최고가 순·최근 거래 순으로 정렬한다', () => {
-    const a = { aptNm: 'A', count: 2, address: 'a', history: [{ date: '20261203', excluUseAr: '84', dealAmount: '100,000' }] };
+test('sortPoints는 거래 많은 순·최고가 순·최근 거래 순으로 정렬한다', () => {    const a = { aptNm: 'A', count: 2, address: 'a', history: [{ date: '20261203', excluUseAr: '84', dealAmount: '100,000' }] };
     const b = { aptNm: 'B', count: 5, address: 'b', history: [{ date: '20261101', excluUseAr: '84', dealAmount: '300,000' }] };
     const c = { aptNm: 'C', count: 3, address: 'c', history: [{ date: '20261210', excluUseAr: '59', dealAmount: '80,000' }] };
     const names = (key) => P.sortPoints([a, b, c], key).map(p => p.aptNm).join('');
     assert.strictEqual(names('count'), 'BCA');
     assert.strictEqual(names('price'), 'BAC');
     assert.strictEqual(names('recent'), 'CAB');
+});
+
+test('pointSummary는 허가(금액 없음) 단지의 최근 날짜를 잃지 않는다', () => {
+    const permitPoint = { aptNm: 'P', count: 3, history: [{ date: '20261209' }, { date: '20261120' }, { date: '20261201' }] };
+    const summary = P.pointSummary(permitPoint);
+    assert.strictEqual(summary.recentUk, null);
+    assert.strictEqual(summary.recentDate, '20261209');
+    assert.strictEqual(summary.count, 3);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

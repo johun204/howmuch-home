@@ -476,7 +476,7 @@
             map: null,
             averageCenter: true,
             minClusterSize: 2,
-            gridSize: 80,
+            gridSize: 90,
             disableClickZoom: true,
             texts: function () { return ''; },
             styles: [{
@@ -1007,9 +1007,13 @@
             return `<span class="rank-price permit">${item.count}건</span>`
                 + `<span class="rank-sub">${summary.recentDate ? '최근 ' + escapeHtml(P.formatDate(summary.recentDate)) : ''}</span>`;
         }
-        const price = summary.recentUk != null ? P.formatUk(summary.recentUk) : '—';
+        // 최고가 순에서는 행에 보이는 가격도 최고가로 맞춘다(정렬과 표시가 어긋나지 않게).
+        const useMax = rankSort === 'price' && summary.maxUk != null && summary.maxUk !== summary.recentUk;
+        const uk = useMax ? summary.maxUk : summary.recentUk;
+        const price = uk != null ? P.formatUk(uk) : '—';
         const sub = [summary.count + '건', summary.recentBandLabel].filter(Boolean).join(' · ');
-        return `<span class="rank-price">${escapeHtml(price)}</span><span class="rank-sub">${escapeHtml(sub)}</span>`;
+        return `<span class="rank-price">${useMax ? '<i class="rank-flag">최고</i>' : ''}${escapeHtml(price)}</span>`
+            + `<span class="rank-sub">${escapeHtml(sub)}</span>`;
     }
 
     function renderRankingContent() {
@@ -1496,8 +1500,12 @@
         const pointBox = pointEl.getBoundingClientRect();
         const x = pointBox.left - wrapBox.left + pointBox.width / 2;
         const y = pointBox.top - wrapBox.top;
+        const below = y < 64;   // 위쪽 여백이 좁으면 점 아래에 띄운다
+        tip.classList.toggle('below', below);
         tip.style.left = `${Math.max(52, Math.min(wrapBox.width - 52, x))}px`;
-        tip.style.top = `${Math.max(2, y - 8)}px`;
+        tip.style.top = below
+            ? `${Math.min(wrapBox.height - 8, pointBox.bottom - wrapBox.top + 6)}px`
+            : `${Math.max(2, y - 8)}px`;
     }
 
     function hideChartTip() {

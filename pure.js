@@ -134,11 +134,11 @@
         return isFinite(n) && n > 0 ? n : null;
     }
 
-    // 84.858 -> '84.9㎡' (정확한 전용면적 표기)
+    // 84.858 -> '84.86㎡' (정확한 전용면적 표기, 불필요한 0은 버린다)
     function formatArea(area) {
         if (area == null || !isFinite(area) || area <= 0) return '';
-        const rounded = Math.round(area * 10) / 10;
-        return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}㎡`;
+        const rounded = Math.round(area * 100) / 100;
+        return `${Number.isInteger(rounded) ? rounded : String(rounded)}㎡`;
     }
 
     // 면적 탭·배지용 구간: 84.858㎡ -> 84, 59.97㎡ -> 59 (관행상 '84㎡형·59㎡형')
@@ -259,11 +259,16 @@
     // 순위·검색 행에 쓰는 요약(최근 거래가·최고가·최근 거래일)
     function pointSummary(point) {
         const summary = summarizeTrades(point && point.history);
+        const history = (point && point.history) || [];
+        // 허가 데이터는 금액이 없어 summarizeTrades가 최근 거래를 못 만든다: 날짜만 따로 찾는다.
+        const dates = history.map(item => String(item.date == null ? '' : item.date))
+            .filter(text => text.length === 8).sort();
+        const recentDate = summary.latest ? summary.latest.date : (dates[dates.length - 1] || '');
         return {
             recentUk: summary.latest ? summary.latest.uk : null,
             recentAreaLabel: summary.latest && summary.latest.area != null ? formatArea(summary.latest.area) : '',
             recentBandLabel: summary.latest && summary.latest.area != null ? formatBand(areaBand(summary.latest.area)) : '',
-            recentDate: summary.latest ? summary.latest.date : '',
+            recentDate,
             maxUk: summary.maxUk,
             count: point ? point.count : 0,
         };
