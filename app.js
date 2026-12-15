@@ -27,11 +27,17 @@
     const SEARCH_PAGE = 30;
     const STORAGE_KEY = 'howmuch-home.state.v1';
 
-    const PIN_COLORS = {
-        trade: { low: '#4a90d9', mid: '#f5a623', high: '#e8555a' },
-        permit: { low: '#8e5cd9', mid: '#f5a623', high: '#e8555a' },
+    // 시안 3(정보 강조형 핀) 색: 실거래=에메랄드, 토지거래허가=인디고
+    const PIN_THEME = {
+        trade: { head: '#ffffff', headText: '#0f172a', body: '#059669', bodyText: '#ffffff' },
+        permit: { head: '#ffffff', headText: '#0f172a', body: '#4338ca', bodyText: '#ffffff' },
     };
-    const AREA_LINE_COLORS = ['#2c8ec9', '#e8555a', '#27ae60', '#f5a623', '#8e5cd9', '#16a2b8', '#d35400'];
+    const CLUSTER_THEME = {
+        small: { background: '#10b981', color: '#ffffff' },
+        medium: { background: '#f59e0b', color: '#1f2937' },
+        large: { background: '#0f172a', color: '#ffffff' },
+    };
+    const AREA_LINE_COLORS = ['#0f766e', '#0f172a', '#0284c7', '#f59e0b', '#7c3aed', '#db2777', '#059669'];
 
     // -------------------- 상태 -------------------- //
     let map = null;
@@ -73,6 +79,7 @@
     let markerPointsByKey = {};
 
     let currentTab = 'overall';
+    let rankSort = 'count';
     let currentRankLimit = 10;
     let currentDistrictLimit = 20;
     let selectedDistrict = null;
@@ -390,32 +397,37 @@
 
     // -------------------- 마커 / 클러스터 -------------------- //
     const pinImageCache = new Map();
+    // 시안 3 핀: 위 흰 박스(대표 전용면적) + 아래 색 박스(실거래가) + 단지명 라벨
+    const PIN_WIDTH = 132;
+    const PIN_HEIGHT = 96;
+    const PIN_TIP_Y = 78;   // 좌표에 꽂히는 꼬리 끝
 
     function markerLabel(pt) {
-        const text = P.buildDisplayName(pt);
-        return text.length > 16 ? `${text.slice(0, 15)}…` : text;
+        return P.pinContent(pt, currentMode).name || P.buildDisplayName(pt);
     }
 
     function pinImage(pt) {
-        const tier = P.pinTier(pt.count);
-        const color = (PIN_COLORS[currentMode] || PIN_COLORS.trade)[tier];
-        const label = markerLabel(pt);
-        const signature = `${color}|${pt.count}|${label}`;
+        const content = P.pinContent(pt, currentMode);
+        const theme = PIN_THEME[content.kind] || PIN_THEME.trade;
+        const signature = `${content.kind}|${content.top}|${content.main}|${content.name}`;
         if (pinImageCache.has(signature)) return pinImageCache.get(signature);
 
-        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="58" viewBox="0 0 120 58">`
-            + (label ? `<text x="60" y="12" text-anchor="middle" font-size="11" font-weight="700" fill="#2c3e50" stroke="#ffffff" stroke-width="3" paint-order="stroke" font-family="sans-serif">${escapeXml(label)}</text>` : '')
-            + '<g transform="translate(44,16)">'
-            + `<path d="M16 3 L27 14 L27 29 L23 29 L16 38 L9 29 L5 29 L5 14 Z" fill="${color}" stroke="#ffffff" stroke-width="2"/>`
-            + '<line x1="5" y1="14" x2="27" y2="14" stroke="#ffffff" stroke-width="1.5" opacity="0.85"/>'
-            + '<rect x="13" y="24" width="6" height="5" rx="1" fill="#ffffff" opacity="0.9"/>'
-            + `<text x="16" y="22.5" text-anchor="middle" font-size="10" font-weight="800" fill="#ffffff" font-family="sans-serif">${escapeXml(String(pt.count))}</text>`
-            + '</g></svg>';
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${PIN_WIDTH}" height="${PIN_HEIGHT}" viewBox="0 0 ${PIN_WIDTH} ${PIN_HEIGHT}">`
+            // 꼬리는 몸통에 가려지도록 먼저 그린다.
+            + `<path d="M52 58 H80 L66 ${PIN_TIP_Y} Z" fill="${theme.body}" stroke="#ffffff" stroke-width="2.5" stroke-linejoin="round"/>`
+            + `<path d="M18 4 H114 A10 10 0 0 1 124 14 V52 A10 10 0 0 1 114 62 H18 A10 10 0 0 1 8 52 V14 A10 10 0 0 1 18 4 Z" fill="${theme.body}" stroke="#ffffff" stroke-width="2.5"/>`
+            + `<path d="M16.25 5.25 H115.75 A7 7 0 0 1 122.75 12.25 V31 H9.25 V12.25 A7 7 0 0 1 16.25 5.25 Z" fill="${theme.head}"/>`
+            + `<text x="66" y="24.5" text-anchor="middle" font-size="15" font-weight="800" fill="${theme.headText}" font-family="'Malgun Gothic','Apple SD Gothic Neo',sans-serif">${escapeXml(content.top)}</text>`
+            + `<text x="66" y="53" text-anchor="middle" font-size="19" font-weight="800" fill="${theme.bodyText}" font-family="'Malgun Gothic','Apple SD Gothic Neo',sans-serif">${escapeXml(content.main)}</text>`
+            + (content.name
+                ? `<text x="66" y="90" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a" stroke="#ffffff" stroke-width="3.2" paint-order="stroke" font-family="'Malgun Gothic','Apple SD Gothic Neo',sans-serif">${escapeXml(content.name)}</text>`
+                : '')
+            + '</svg>';
 
         const image = new kakao.maps.MarkerImage(
             `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
-            new kakao.maps.Size(120, 58),
-            { offset: new kakao.maps.Point(60, 54), alt: label || '단지' }
+            new kakao.maps.Size(PIN_WIDTH, PIN_HEIGHT),
+            { offset: new kakao.maps.Point(66, PIN_TIP_Y), alt: `${P.buildDisplayName(pt)} ${content.top} ${content.main}` }
         );
         pinImageCache.set(signature, image);
         return image;
@@ -436,6 +448,7 @@
             // 클러스터 말풍선은 SDK가 만든 오버레이 요소 자체를 원으로 만든다.
             // (별도 div를 absolute로 얹으면 기준 요소가 없어 위치가 어긋난다)
             const tier = P.clusterTier(shown);
+            const palette = CLUSTER_THEME[tier] || CLUSTER_THEME.small;
             const size = tier === 'large' ? 62 : (tier === 'medium' ? 52 : 40);
             const style = el.style;
             style.width = `${size}px`;
@@ -449,9 +462,9 @@
             style.fontWeight = '800';
             style.fontSize = tier === 'large' ? '14px' : (tier === 'medium' ? '13px' : '12px');
             style.lineHeight = '1';
-            style.background = tier === 'large' ? '#e74c3c' : (tier === 'medium' ? '#f1c40f' : '#2ecc71');
-            style.color = tier === 'medium' ? '#333333' : '#ffffff';
-            style.boxShadow = '0 4px 8px rgba(0, 0, 0, 0.28)';
+            style.background = palette.background;
+            style.color = palette.color;
+            style.boxShadow = '0 6px 16px rgba(15, 23, 42, 0.28)';
             el.textContent = String(shown);
             el.setAttribute('aria-label', `클러스터: 단지 ${markers.length}곳, 거래 ${shown}건`);
         });
@@ -463,7 +476,7 @@
             map: null,
             averageCenter: true,
             minClusterSize: 2,
-            gridSize: 60,
+            gridSize: 80,
             disableClickZoom: true,
             texts: function () { return ''; },
             styles: [{
@@ -639,6 +652,44 @@
         return !!el && el.classList.contains('show');
     }
 
+    // -------------------- 단일 활성 패널 매니저 -------------------- //
+    // 순위 · 검색 · 금액 팝오버 · 단지 상세는 한 번에 하나만 열린다.
+    // (예전에는 서로를 닫지 않아 레이어가 겹치고 닫기 버튼이 가려졌다)
+    const PANEL_IDS = { ranking: 'rankingPanel', search: 'searchResults', price: 'pricePanel', detail: 'detailCard' };
+
+    function searchUiOpen() {
+        return $('searchGroup').style.display === 'flex';
+    }
+
+    function closePanel(name) {
+        if (name === 'ranking') {
+            const panel = $('rankingPanel');
+            if (panel) panel.classList.remove('show');
+        } else if (name === 'price') {
+            closePricePanel();
+        } else if (name === 'search') {
+            if (searchUiOpen()) closeSearchUI();
+            else $('searchResults').style.display = 'none';
+        } else if (name === 'detail') {
+            closeDetail();
+        }
+    }
+
+    /** 지금 열 패널 하나만 남기고 나머지를 모두 닫는다. */
+    function activatePanel(name) {
+        Object.keys(PANEL_IDS).forEach(other => {
+            if (other !== name) closePanel(other);
+        });
+    }
+
+    function closeMapPopovers() {
+        // 지도 빈 곳을 눌렀을 때: 검색 결과·금액 팝오버만 닫는다(상세 카드는 ×로 닫는다).
+        closePanel('search');
+        closePanel('price');
+        const panel = $('rankingPanel');
+        if (panel) panel.classList.remove('show');
+    }
+
     function refreshAfterFilterChange() {
         closeDetail();
         recomputeAggregates();
@@ -730,8 +781,7 @@
             return;
         }
         if (panelOpen('pricePanel')) { closePricePanel(); return; }
-        closeSearchUI();
-        $('rankingPanel').classList.remove('show');
+        activatePanel('price');
         updatePriceInputs();
         $('pricePanel').classList.add('show');
         updatePriceTrigger();
@@ -775,8 +825,7 @@
     }
 
     function openSearchUI() {
-        $('rankingPanel').classList.remove('show');
-        closePricePanel();
+        activatePanel('search');
         $('filterGroup').style.display = 'none';
         $('searchGroup').style.display = 'flex';
         $('searchInput').focus();
@@ -803,6 +852,11 @@
         results.slice(0, searchLimit).forEach(result => {
             const item = result.item;
             const count = counts[result.key] || 0;
+            const aggregated = (currentMode === 'trade' ? tradeByKey : permitByKey)[result.key];
+            const summary = aggregated ? P.pointSummary(aggregated) : null;
+            const priceHtml = summary && summary.recentUk != null
+                ? `<span class="item-price">${escapeHtml(P.formatUk(summary.recentUk))}</span>`
+                : '';
             const row = document.createElement('div');
             row.className = 'search-item';
             row.setAttribute('role', 'option');
@@ -812,7 +866,10 @@
                     <span class="item-name">${escapeHtml(P.buildDisplayName(item))}</span>
                     <span class="item-addr">${escapeHtml(item.address)}</span>
                 </span>
-                <span class="item-count${count ? '' : ' zero'}">${currentPeriod}일 ${count}건</span>`;
+                <span class="item-value">
+                    ${priceHtml}
+                    <span class="item-count${count ? '' : ' zero'}">${currentPeriod}일 ${count}건</span>
+                </span>`;
             const go = () => moveToPoint(item);
             row.addEventListener('click', go);
             row.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
@@ -914,8 +971,7 @@
         const panel = $('rankingPanel');
         const shouldOpen = force != null ? force : !panel.classList.contains('show');
         if (shouldOpen) {
-            closeSearchUI();
-            closePricePanel();
+            activatePanel('ranking');
             panel.classList.add('show');
             renderRankingContent();
         } else {
@@ -923,9 +979,43 @@
         }
     }
 
+    function setRankSort(sort) {
+        if (rankSort === sort) return;
+        rankSort = sort;
+        currentRankLimit = 10;
+        currentDistrictLimit = 20;
+        renderRankingContent();
+    }
+
+    function syncRankSortUi() {
+        const bar = $('rankSort');
+        if (!bar) return;
+        const permitMode = currentMode === 'permit';
+        if (permitMode && rankSort === 'price') rankSort = 'count';
+        bar.classList.toggle('permit-mode', permitMode);
+        bar.querySelectorAll('.rank-sort-btn').forEach(btn => {
+            const active = btn.dataset.sort === rankSort;
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+    }
+
+    // 순위·검색 행에 쓰는 우측 값(가격 / 건수·면적) HTML
+    function rankValueHtml(item) {
+        const summary = P.pointSummary(item);
+        if (currentMode === 'permit') {
+            return `<span class="rank-price permit">${item.count}건</span>`
+                + `<span class="rank-sub">${summary.recentDate ? '최근 ' + escapeHtml(P.formatDate(summary.recentDate)) : ''}</span>`;
+        }
+        const price = summary.recentUk != null ? P.formatUk(summary.recentUk) : '—';
+        const sub = [summary.count + '건', summary.recentBandLabel].filter(Boolean).join(' · ');
+        return `<span class="rank-price">${escapeHtml(price)}</span><span class="rank-sub">${escapeHtml(sub)}</span>`;
+    }
+
     function renderRankingContent() {
         const container = $('rankingContent');
         container.innerHTML = '';
+        syncRankSortUi();
 
         if (!aggregatedCurrentData.length) {
             const empty = document.createElement('div');
@@ -954,7 +1044,7 @@
     }
 
     function renderOverallRanking(container) {
-        const sorted = [...aggregatedCurrentData].sort((a, b) => b.count - a.count);
+        const sorted = P.sortPoints(aggregatedCurrentData, rankSort);
         const ul = document.createElement('ul');
         ul.className = 'rank-list';
         const limit = Math.min(currentRankLimit, sorted.length);
@@ -975,7 +1065,7 @@
                     <span class="rank-name">${escapeHtml(P.buildDisplayName(item))}</span>
                     <span class="rank-addr">${escapeHtml(item.address)}</span>
                 </div>
-                <span class="rank-count">${item.count}건</span>`;
+                <div class="rank-value">${rankValueHtml(item)}</div>`;
             ul.appendChild(li);
         }
         container.appendChild(ul);
@@ -1018,9 +1108,8 @@
         header.addEventListener('click', () => { selectedDistrict = null; renderRankingContent(); });
         container.appendChild(header);
 
-        const districtData = aggregatedCurrentData
-            .filter(item => item.sggCd && String(item.sggCd).startsWith(sidoPrefix) && (LAWD_TO_SIGUNGU[item.sggCd] || '기타') === districtName)
-            .sort((a, b) => b.count - a.count);
+        const districtData = P.sortPoints(aggregatedCurrentData
+            .filter(item => item.sggCd && String(item.sggCd).startsWith(sidoPrefix) && (LAWD_TO_SIGUNGU[item.sggCd] || '기타') === districtName), rankSort);
 
         const ul = document.createElement('ul');
         ul.className = 'rank-list';
@@ -1041,7 +1130,7 @@
                     <span class="rank-name">${escapeHtml(P.buildDisplayName(item))}</span>
                     <span class="rank-addr">${escapeHtml(item.address)}</span>
                 </div>
-                <span class="rank-count">${item.count}건</span>`;
+                <div class="rank-value">${rankValueHtml(item)}</div>`;
             ul.appendChild(li);
         }
         container.appendChild(ul);
@@ -1062,12 +1151,16 @@
     }
 
     // -------------------- 상세 카드 -------------------- //
+    let detailArea = null;   // null = 전체, 숫자 = 전용면적 구간(예: 84)
+
     function openDetail(key) {
         const trade = tradeByKey[key];
         const permit = permitByKey[key];
         const source = trade || permit;
         if (!source) return;
+        if (detailKey !== key) detailArea = null;
         detailKey = key;
+        activatePanel('detail');
 
         $('detailTitle').textContent = P.buildDisplayName(source);
         $('detailAddr').textContent = source.address || '';
@@ -1082,7 +1175,9 @@
         if (!card) return;
         card.classList.remove('show');
         card.setAttribute('aria-hidden', 'true');
+        hideChartTip();
         detailKey = null;
+        detailArea = null;
     }
 
     function renderDetailBody(key, trade, permit) {
@@ -1090,6 +1185,10 @@
         const note = (trade && P.priceFilterActive(priceMin, priceMax))
             ? `<div class="popup-filter-note">${escapeHtml(P.priceRangeLabel(priceMin, priceMax))} 거래만 표시</div>`
             : '';
+        const summary = buildDetailSummary(trade, permit);
+        if (summary) sections.push(summary);
+        const chips = buildAreaChips(trade);
+        if (chips) sections.push(chips);
         const chart = buildPriceChart(trade, permit);
         if (chart) sections.push(chart);
         const history = buildCombinedHistorySection(trade, permit);
@@ -1098,35 +1197,125 @@
         return note + sections.join('');
     }
 
+    function setDetailArea(value) {
+        detailArea = (value == null || value === 'all') ? null : Number(value);
+        if (!detailKey) return;
+        $('detailBody').innerHTML = renderDetailBody(detailKey, tradeByKey[detailKey], permitByKey[detailKey]);
+        hideChartTip();
+    }
+
+    // 최근 실거래가 · 평당가 · 등락 · 기간 최고·최저 요약
+    function buildDetailSummary(trade, permit) {
+        if (trade) {
+            const history = P.filterHistoryByArea(trade.history, detailArea);
+            const s = P.summarizeTrades(history);
+            if (!s.latest) return '<div class="detail-summary"><div class="ds-empty">이 기간에는 실거래가 없습니다.</div></div>';
+
+            const bandLabel = P.formatBand(P.areaBand(s.latest.area));
+            const delta = P.formatUkDelta(s.deltaUk);
+            const prevLabel = s.prev
+                ? `직전 ${P.formatBand(P.areaBand(s.prev.area))} 대비`
+                : '직전 거래 대비';
+            const deltaHtml = delta
+                ? `<b class="ds-delta ${s.deltaUk > 0 ? 'up' : 'down'}">${s.deltaUk > 0 ? '▲' : '▼'} ${escapeHtml(delta)}</b>`
+                : '<b class="ds-delta flat">비교 거래 없음</b>';
+            const meta = [
+                P.formatDate(s.latest.date),
+                s.latest.floor ? `${s.latest.floor}층` : '',
+                `전용 ${P.formatArea(s.latest.area)}`,
+            ].filter(Boolean).join(' · ');
+
+            return `
+                <div class="detail-summary">
+                    <div class="ds-head">
+                        <span class="ds-label">최근 실거래</span>
+                        <strong class="ds-price">${escapeHtml(P.formatUk(s.latest.uk))}</strong>
+                        <span class="ds-band">${escapeHtml(bandLabel)}형</span>
+                    </div>
+                    <div class="ds-meta">${escapeHtml(meta)}</div>
+                    <div class="ds-grid">
+                        <div class="ds-stat"><span>전용 3.3㎡당</span><b>${escapeHtml(P.formatManwon(s.perPyeong))}</b></div>
+                        <div class="ds-stat"><span>${escapeHtml(prevLabel)}</span>${deltaHtml}</div>
+                        <div class="ds-stat"><span>기간 최고</span><b>${escapeHtml(P.formatUk(s.maxUk))}</b></div>
+                        <div class="ds-stat"><span>기간 최저</span><b>${escapeHtml(P.formatUk(s.minUk))}</b></div>
+                    </div>
+                </div>`;
+        }
+
+        if (permit) {
+            const latest = permit.history.map(h => P.parseDateString(h.date)).filter(Boolean).sort((a, b) => b - a)[0];
+            const meta = latest
+                ? `최근 허가 ${latest.getFullYear()}.${String(latest.getMonth() + 1).padStart(2, '0')}.${String(latest.getDate()).padStart(2, '0')}`
+                : '허가 내역';
+            return `
+                <div class="detail-summary">
+                    <div class="ds-head">
+                        <span class="ds-label">토지거래허가</span>
+                        <strong class="ds-price permit">${permit.count}건</strong>
+                    </div>
+                    <div class="ds-meta">${escapeHtml(meta)}</div>
+                </div>`;
+        }
+        return '';
+    }
+
+    // 전용면적(평형)별 필터 탭
+    function buildAreaChips(trade) {
+        if (!trade) return '';
+        const bands = P.summarizeTrades(trade.history).areaBands;
+        if (bands.length < 2) return '';
+        const chips = [{ band: null, label: '전체', count: trade.count }]
+            .concat(bands.map(b => ({ band: b.band, label: b.label, count: b.count })));
+        const html = chips.map(chip => {
+            const active = (chip.band == null && detailArea == null) || chip.band === detailArea;
+            const value = chip.band == null ? 'all' : chip.band;
+            return `<button type="button" class="area-chip${active ? ' active' : ''}" data-area="${value}" aria-pressed="${active ? 'true' : 'false'}">`
+                + `${escapeHtml(chip.label)}<span>${chip.count}</span></button>`;
+        }).join('');
+        return `<div class="detail-area-chips" role="group" aria-label="전용면적 필터">${html}</div>`;
+    }
+
     function buildCombinedHistorySection(trade, permit) {
+        const tradeHistory = trade ? P.filterHistoryByArea(trade.history, detailArea) : [];
+        const permitHistory = detailArea == null && permit ? permit.history : [];
         const rows = [
-            ...(trade ? trade.history.map(h => ({ type: 'trade', date: h.date, h })) : []),
-            ...(permit ? permit.history.map(h => ({ type: 'permit', date: h.date, h })) : []),
+            ...tradeHistory.map(h => ({ type: 'trade', date: h.date, h })),
+            ...permitHistory.map(h => ({ type: 'permit', date: h.date, h })),
         ].sort((a, b) => String(b.date).localeCompare(String(a.date)));
         if (!rows.length) return '';
 
         const rowsHtml = rows.map(row => {
             if (row.type === 'trade') {
+                const perPyeong = P.pricePerPyeong(row.h);
                 return `
                     <li class="history-item">
                         <span class="history-icon history-icon-trade">₩</span>
-                        <span class="history-detail">${escapeHtml(row.h.excluUseAr)}㎡ · ${escapeHtml(row.h.floor)}층 · ${P.formatToUk(row.h.dealAmount)}</span>
+                        <span class="history-detail">
+                            <span class="history-main">${escapeHtml(P.formatUk(P.recordPriceUk(row.h)))}</span>
+                            <span class="history-sub">${escapeHtml(row.h.excluUseAr)}㎡ · ${escapeHtml(row.h.floor)}층${perPyeong ? ' · 평당 ' + escapeHtml(P.formatManwon(perPyeong)) : ''}</span>
+                        </span>
                         <span class="history-date">${P.formatDate(row.date)}</span>
                     </li>`;
             }
             return `
                 <li class="history-item">
                     <span class="history-icon history-icon-permit">✓</span>
-                    <span class="history-detail">토지거래허가</span>
+                    <span class="history-detail">
+                        <span class="history-main">토지거래허가</span>
+                        <span class="history-sub">허가 완료</span>
+                    </span>
                     <span class="history-date">${P.formatDate(row.date)}</span>
                 </li>`;
         }).join('');
 
-        const tradeCount = trade ? trade.count : 0;
-        const permitCount = permit ? permit.count : 0;
+        const tradeCount = tradeHistory.length;
+        const permitCount = permitHistory.length;
+        const title = detailArea == null
+            ? `📋 전체 내역 ${tradeCount + permitCount}건 (실거래 ${tradeCount}건 · 허가 ${permitCount}건)`
+            : `📋 ${P.formatBand(detailArea)} 내역 ${tradeCount}건`;
         return `
             <div class="popup-section">
-                <div class="popup-section-title">📋 전체 내역 ${tradeCount + permitCount}건 (실거래 ${tradeCount}건, 토지거래허가 ${permitCount}건)</div>
+                <div class="popup-section-title">${escapeHtml(title)}</div>
                 <ul class="history-list">${rowsHtml}</ul>
             </div>`;
     }
@@ -1137,38 +1326,54 @@
             const d = P.parseDateString(h.date);
             if (!d) return;
             const area = h.excluUseAr || '기타';
-            (groups[area] = groups[area] || []).push({ d, price: P.dealAmountToUk(h.dealAmount) });
+            (groups[area] = groups[area] || []).push({ d, price: P.dealAmountToUk(h.dealAmount), h });
         });
         return Object.keys(groups)
             .sort((a, b) => parseFloat(a) - parseFloat(b))
             .map(area => ({ area, points: groups[area].sort((a, b) => a.d - b.d) }));
     }
 
-    function buildMonthTicks(startDate, endDate) {
+    function buildTimeTicks(startDate, endDate) {
+        const spanDays = Math.max(1, P.getDaysDiff(endDate, startDate));
+        if (spanDays <= 50) {
+            const ticks = [];
+            const steps = 4;
+            for (let i = 0; i <= steps; i++) {
+                const t = new Date(startDate.getTime() + (spanDays * i / steps) * 86400000);
+                ticks.push({ date: t, label: `${t.getMonth() + 1}/${t.getDate()}` });
+            }
+            return ticks;
+        }
         const ticks = [];
         const cur = new Date(startDate.getFullYear(), startDate.getMonth(), 1);
         while (cur <= endDate) {
-            if (cur >= startDate) ticks.push(new Date(cur));
+            if (cur >= startDate) ticks.push({ date: new Date(cur), label: `${cur.getMonth() + 1}월` });
             cur.setMonth(cur.getMonth() + 1);
         }
-        return ticks.length ? ticks : [new Date(startDate)];
+        return ticks.length ? ticks : [{ date: new Date(startDate), label: `${startDate.getMonth() + 1}월` }];
     }
 
-    // 선택한 기간의 실거래가는 꺾은선, 허가 건수는 막대로 겹쳐 보여준다.
+    // 선택한 기간·면적의 실거래가는 꺾은선, 허가 건수는 막대로 겹쳐 보여준다.
+    // 카드 너비에 꽉 차도록 viewBox + CSS width:100%로 그린다(예전 width=290 고정).
+    const CHART_W = 320;
+    const CHART_H = 172;
+    const CHART_PAD = { left: 40, right: 30, top: 16, bottom: 26 };
+
     function buildPriceChart(trade, permit) {
-        const width = 290, height = 128;
-        const padLeft = 26, padRight = 26, padTop = 8, padBottom = 14;
-        const chartLeft = padLeft, chartRight = width - padRight;
-        const chartTop = padTop, chartBottom = height - padBottom;
+        const chartLeft = CHART_PAD.left, chartRight = CHART_W - CHART_PAD.right;
+        const chartTop = CHART_PAD.top, chartBottom = CHART_H - CHART_PAD.bottom;
 
         const now = tradeLastUpdatedText ? tradeLastUpdated : permitLastUpdated;
+        const tradeHistory = trade ? P.filterHistoryByArea(trade.history, detailArea) : [];
+        const showPermit = !!permit && detailArea == null;
+
         let startDate;
         if (currentPeriod === 'all') {
             const allDates = [
-                ...(trade ? trade.history.map(h => P.parseDateString(h.date)) : []),
-                ...(permit ? permit.history.map(h => P.parseDateString(h.date)) : []),
+                ...tradeHistory.map(h => P.parseDateString(h.date)),
+                ...(showPermit ? permit.history.map(h => P.parseDateString(h.date)) : []),
             ].filter(Boolean);
-            startDate = allDates.length ? new Date(Math.min(...allDates)) : new Date(now.getTime() - 60 * 86400000);
+            startDate = allDates.length ? new Date(Math.min.apply(null, allDates)) : new Date(now.getTime() - 60 * 86400000);
         } else {
             startDate = new Date(now);
             startDate.setDate(startDate.getDate() - parseInt(currentPeriod, 10));
@@ -1176,21 +1381,22 @@
         const span = Math.max(1, now.getTime() - startDate.getTime());
         const xScale = d => chartLeft + ((d.getTime() - startDate.getTime()) / span) * (chartRight - chartLeft);
 
-        const areaGroups = trade ? groupTradePointsByArea(trade.history) : [];
-        const allTradePoints = areaGroups.flatMap(g => g.points);
+        const areaGroups = groupTradePointsByArea(tradeHistory);
+        const allTradePoints = areaGroups.reduce((acc, g) => acc.concat(g.points), []);
 
         const permitByDay = {};
-        (permit ? permit.history : []).forEach(h => {
+        (showPermit ? permit.history : []).forEach(h => {
             if (!P.parseDateString(h.date)) return;
             permitByDay[h.date] = (permitByDay[h.date] || 0) + 1;
         });
-        const permitEntries = Object.entries(permitByDay).map(([dateStr, count]) => ({ d: P.parseDateString(dateStr), count }));
+        const permitEntries = Object.keys(permitByDay)
+            .map(dateStr => ({ d: P.parseDateString(dateStr), count: permitByDay[dateStr], dateStr }));
         if (!allTradePoints.length && !permitEntries.length) return '';
 
-        const rawMinPrice = allTradePoints.length ? Math.min(...allTradePoints.map(p => p.price)) : 0;
-        const rawMaxPrice = allTradePoints.length ? Math.max(...allTradePoints.map(p => p.price)) : 1;
+        const rawMinPrice = allTradePoints.length ? Math.min.apply(null, allTradePoints.map(p => p.price)) : 0;
+        const rawMaxPrice = allTradePoints.length ? Math.max.apply(null, allTradePoints.map(p => p.price)) : 1;
         const priceRange = rawMaxPrice - rawMinPrice;
-        const pricePadding = priceRange > 0 ? priceRange * 0.15 : Math.max(rawMaxPrice * 0.1, 0.1);
+        const pricePadding = priceRange > 0 ? priceRange * 0.18 : Math.max(rawMaxPrice * 0.08, 0.2);
         const minPrice = Math.max(0, rawMinPrice - pricePadding);
         const maxPrice = rawMaxPrice + pricePadding;
         const priceSpan = Math.max(0.01, maxPrice - minPrice);
@@ -1199,54 +1405,103 @@
         const rawMaxPermitCount = Math.max(0, ...permitEntries.map(p => p.count));
         const maxPermitCount = rawMaxPermitCount + 1;
         const yCount = count => chartBottom - (count / maxPermitCount) * (chartBottom - chartTop);
-        const barWidth = 5;
+        const barWidth = 6;
 
-        const gridLines = [0, 0.5, 1].map(frac => {
-            const y = chartBottom - frac * (chartBottom - chartTop);
-            return { y, price: Math.round(minPrice + frac * priceSpan), count: Math.round(frac * maxPermitCount) };
-        });
+        const gridLines = [0, 0.5, 1].map(frac => ({
+            y: chartBottom - frac * (chartBottom - chartTop),
+            price: minPrice + frac * priceSpan,
+            count: Math.round(frac * maxPermitCount),
+        }));
         const gridHtml = gridLines.map(g => `
-            <line x1="${chartLeft}" y1="${g.y.toFixed(1)}" x2="${chartRight}" y2="${g.y.toFixed(1)}" stroke="#eee" stroke-width="1" />
-            <text x="${chartLeft - 4}" y="${(g.y + 3).toFixed(1)}" text-anchor="end" font-size="8" fill="#999">${g.price}억</text>
-            <text x="${chartRight + 4}" y="${(g.y + 3).toFixed(1)}" text-anchor="start" font-size="8" fill="#999">${g.count}건</text>
+            <line x1="${chartLeft}" y1="${g.y.toFixed(1)}" x2="${chartRight}" y2="${g.y.toFixed(1)}" stroke="#eef2f7" stroke-width="1" />
+            <text x="${chartLeft - 6}" y="${(g.y + 3.4).toFixed(1)}" text-anchor="end" font-size="10" font-weight="600" fill="#94a3b8">${allTradePoints.length ? escapeXml(P.formatUk(g.price)) : ''}</text>
+            <text x="${chartRight + 6}" y="${(g.y + 3.4).toFixed(1)}" text-anchor="start" font-size="10" font-weight="600" fill="#94a3b8">${showPermit && permitEntries.length ? g.count + '건' : ''}</text>
         `).join('');
 
-        const monthTicks = buildMonthTicks(startDate, now);
-        const monthHtml = monthTicks.map(t => `
-            <text x="${xScale(t).toFixed(1)}" y="${height - 2}" text-anchor="middle" font-size="8" fill="#999">${t.getMonth() + 1}월</text>
+        const monthHtml = buildTimeTicks(startDate, now).map(t => `
+            <text x="${Math.min(chartRight, Math.max(chartLeft, xScale(t.date))).toFixed(1)}" y="${CHART_H - 8}" text-anchor="middle" font-size="10" font-weight="600" fill="#94a3b8">${t.label}</text>
         `).join('');
 
         const bars = permitEntries.map(p => {
             const x = xScale(p.d);
             const barTop = yCount(p.count);
-            return `<rect x="${(x - barWidth / 2).toFixed(1)}" y="${barTop.toFixed(1)}" width="${barWidth}" height="${(chartBottom - barTop).toFixed(1)}" fill="#8e5cd9" opacity="0.4" rx="1.5" />`;
+            return `<g class="chart-point" data-chart-point data-date="${escapeXml(P.formatDate(p.dateStr))}" data-detail="토지거래허가" data-price="${p.count}건">`
+                + `<rect x="${(x - barWidth / 2).toFixed(1)}" y="${barTop.toFixed(1)}" width="${barWidth}" height="${(chartBottom - barTop).toFixed(1)}" fill="#6366f1" opacity="0.35" rx="2" />`
+                + `<rect x="${(x - barWidth / 2 - 4).toFixed(1)}" y="${chartTop}" width="${barWidth + 8}" height="${chartBottom - chartTop}" fill="transparent" />`
+                + '</g>';
         }).join('');
 
         const lineGroups = areaGroups.map((group, i) => {
             const color = AREA_LINE_COLORS[i % AREA_LINE_COLORS.length];
             const path = group.points.map((p, j) => `${j === 0 ? 'M' : 'L'} ${xScale(p.d).toFixed(1)} ${yPrice(p.price).toFixed(1)}`).join(' ');
-            const dots = group.points.map(p => `<circle cx="${xScale(p.d).toFixed(1)}" cy="${yPrice(p.price).toFixed(1)}" r="2.5" fill="${color}" />`).join('');
-            const line = group.points.length > 1 ? `<path d="${path}" fill="none" stroke="${color}" stroke-width="2" />` : '';
-            return { color, line, dots };
+            const dots = group.points.map(p => {
+                const dateText = P.formatDate(p.h.date);
+                const detail = [`전용 ${P.formatArea(P.recordArea(p.h))}`, p.h.floor ? `${p.h.floor}층` : ''].filter(Boolean).join(' · ');
+                const cx = xScale(p.d).toFixed(1), cy = yPrice(p.price).toFixed(1);
+                return `<g class="chart-point" data-chart-point data-date="${escapeXml(dateText)}" data-detail="${escapeXml(detail)}" data-price="${escapeXml(P.formatUk(p.price))}">`
+                    + `<circle cx="${cx}" cy="${cy}" r="11" fill="transparent" />`
+                    + `<circle cx="${cx}" cy="${cy}" r="3.2" fill="${color}" stroke="#ffffff" stroke-width="1.5" />`
+                    + '</g>';
+            }).join('');
+            const line = group.points.length > 1
+                ? `<path d="${path}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" opacity="0.9" />`
+                : '';
+            return { color, line, dots, area: group.area };
         });
 
         const legendItems = [
-            ...areaGroups.map((g, i) => `<span><i class="legend-dot" style="background:${AREA_LINE_COLORS[i % AREA_LINE_COLORS.length]}"></i>${escapeHtml(g.area)}㎡</span>`),
-            permitEntries.length ? '<span><i class="legend-dot legend-bar"></i>허가 건수</span>' : '',
+            ...lineGroups.map(g => {
+                const areaValue = parseFloat(g.area);
+                const label = isFinite(areaValue) ? P.formatArea(areaValue) : g.area;
+                return `<span><i class="legend-dot" style="background:${g.color}"></i>${escapeHtml(label)}</span>`;
+            }),
+            showPermit && permitEntries.length ? '<span><i class="legend-dot legend-bar"></i>허가 건수</span>' : '',
         ].join('');
+
+        const title = detailArea == null
+            ? '📈 기간 내 변동 추이'
+            : `📈 ${P.formatBand(detailArea)} 변동 추이`;
 
         return `
             <div class="popup-section">
-                <div class="popup-section-title">📈 기간 내 변동 추이</div>
-                <svg class="popup-chart" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
-                    ${gridHtml}
-                    ${bars}
-                    ${lineGroups.map(g => g.line).join('')}
-                    ${lineGroups.map(g => g.dots).join('')}
-                    ${monthHtml}
-                </svg>
+                <div class="popup-section-title">${escapeHtml(title)}<span class="section-hint">점을 누르면 상세</span></div>
+                <div class="chart-wrap">
+                    <svg class="popup-chart" viewBox="0 0 ${CHART_W} ${CHART_H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="기간 내 가격 변동 추이 그래프">
+                        ${gridHtml}
+                        ${bars}
+                        ${lineGroups.map(g => g.line).join('')}
+                        ${lineGroups.map(g => g.dots).join('')}
+                        ${monthHtml}
+                    </svg>
+                    <div class="chart-tip" hidden></div>
+                </div>
                 <div class="popup-chart-legend">${legendItems}</div>
             </div>`;
+    }
+
+    // -------------------- 차트 툴팁 -------------------- //
+    function showChartTip(pointEl) {
+        const wrap = pointEl.closest ? pointEl.closest('.chart-wrap') : null;
+        if (!wrap) return;
+        const tip = wrap.querySelector('.chart-tip');
+        if (!tip) return;
+        const detail = pointEl.getAttribute('data-detail') || '';
+        const date = pointEl.getAttribute('data-date') || '';
+        const price = pointEl.getAttribute('data-price') || '';
+        tip.innerHTML = `<b>${escapeHtml(date)}</b>`
+            + (detail ? `<span>${escapeHtml(detail)}</span>` : '')
+            + `<strong>${escapeHtml(price)}</strong>`;
+        tip.hidden = false;
+        const wrapBox = wrap.getBoundingClientRect();
+        const pointBox = pointEl.getBoundingClientRect();
+        const x = pointBox.left - wrapBox.left + pointBox.width / 2;
+        const y = pointBox.top - wrapBox.top;
+        tip.style.left = `${Math.max(52, Math.min(wrapBox.width - 52, x))}px`;
+        tip.style.top = `${Math.max(2, y - 8)}px`;
+    }
+
+    function hideChartTip() {
+        document.querySelectorAll('#detailBody .chart-tip').forEach(tip => { tip.hidden = true; });
     }
 
     // -------------------- 배지 / 배너 -------------------- //
@@ -1375,6 +1630,9 @@
                 if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); switchRankingTab(tab.dataset.tab); }
             });
         });
+        document.querySelectorAll('#rankSort .rank-sort-btn').forEach(btn => {
+            btn.addEventListener('click', () => setRankSort(btn.dataset.sort));
+        });
 
         $('modeTrade').addEventListener('click', () => setMode('trade'));
         $('modePermit').addEventListener('click', () => setMode('permit'));
@@ -1417,16 +1675,35 @@
         $('gpsBtn').addEventListener('click', moveToCurrentLocation);
         $('detailClose').addEventListener('click', closeDetail);
 
+        // 상세 카드 안: 면적 탭과 차트 툴팁(마우스·터치 모두)
+        const detailBody = $('detailBody');
+        detailBody.addEventListener('click', e => {
+            const chip = e.target.closest('.area-chip');
+            if (chip) { setDetailArea(chip.dataset.area); return; }
+            const point = e.target.closest('[data-chart-point]');
+            if (point) { showChartTip(point); return; }
+            hideChartTip();
+        });
+        detailBody.addEventListener('pointerover', e => {
+            const point = e.target.closest('[data-chart-point]');
+            if (point) showChartTip(point);
+        });
+        detailBody.addEventListener('pointerout', e => {
+            const point = e.target.closest('[data-chart-point]');
+            if (point) hideChartTip();
+        });
+
         document.addEventListener('keydown', e => {
             if (e.key !== 'Escape') return;
-            if (panelOpen('pricePanel')) closePricePanel();
+            if (panelOpen('detailCard')) closeDetail();
             else if (panelOpen('rankingPanel')) toggleRankingPanel(false);
-            else if ($('searchGroup').style.display === 'flex') closeSearchUI();
-            else closeDetail();
+            else if (panelOpen('pricePanel')) closePricePanel();
+            else if (searchUiOpen()) closeSearchUI();
         });
 
         // 지도 클릭/드래그 중에는 열린 패널을 닫아 시야를 가리지 않게 한다.
         kakao.maps.event.addListener(map, 'dragstart', () => closePricePanel());
+        kakao.maps.event.addListener(map, 'click', closeMapPopovers);
         kakao.maps.event.addListener(map, 'idle', () => updateLayers());
 
         window.addEventListener('beforeunload', saveState);

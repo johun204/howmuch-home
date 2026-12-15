@@ -1108,6 +1108,98 @@ def test_frontend_service_worker_and_manifest():
     assert 'maskable' in MANIFEST
 
 
+def test_frontend_pin_is_info_rich_style3():
+    # 시안 3(정보 강조형 핀): 위 흰 박스(면적) + 아래 색 박스(가격) + 단지명
+    assert 'const PIN_THEME' in APP_JS
+    assert 'trade: { head' in APP_JS and 'permit: { head' in APP_JS
+    assert 'PIN_THEME[content.kind]' in APP_JS
+    assert "body: '#059669'" in APP_JS          # 실거래 = 에메랄드
+    assert "body: '#4338ca'" in APP_JS          # 허가 = 인디고
+    assert 'kakao.maps.MarkerImage(' in APP_JS
+    assert 'pinImageCache' in APP_JS
+    assert 'P.pinContent(' in APP_JS
+    pin = _js_block('function pinImage(', 'function decorateClusters(')
+    assert 'theme.head' in pin and 'theme.body' in pin
+    assert 'PIN_WIDTH' in pin and 'PIN_TIP_Y' in pin
+    assert 'new kakao.maps.Size(PIN_WIDTH, PIN_HEIGHT)' in pin
+    # 클러스터 색도 새 팔레트
+    assert 'CLUSTER_THEME' in APP_JS
+
+
+def test_frontend_chart_fills_card_width():
+    # 고정 width=290 대신 viewBox + CSS width:100%
+    chart = _js_block('function buildPriceChart(', '// -------------------- 차트 툴팁')
+    assert 'const CHART_W = 320' in APP_JS
+    assert 'viewBox="0 0 ${CHART_W} ${CHART_H}"' in chart
+    assert 'width="290"' not in APP_JS
+    assert 'class="popup-chart"' in chart
+    assert '.popup-chart' in STYLE_CSS
+    assert 'width: 100%; height: auto' in STYLE_CSS
+    assert 'data-chart-point' in chart
+    assert 'chart-tip' in chart and 'chart-tip' in STYLE_CSS
+    assert 'function showChartTip(' in APP_JS
+
+
+def test_frontend_panels_are_mutually_exclusive():
+    # 순위·검색·금액·상세는 한 번에 하나만 열린다(레이어 겹침 제거)
+    assert 'const PANEL_IDS' in APP_JS
+    assert 'function closePanel(' in APP_JS
+    assert 'function activatePanel(' in APP_JS
+    assert "const PANEL_IDS = { ranking: 'rankingPanel', search: 'searchResults', price: 'pricePanel', detail: 'detailCard' };" in APP_JS
+    for panel in ('ranking', 'search', 'price', 'detail'):
+        assert f"activatePanel('{panel}')" in APP_JS
+    assert "activatePanel('detail')" in _js_block('function openDetail(', 'function closeDetail(')
+    assert "activatePanel('ranking')" in _js_block('function toggleRankingPanel(', 'function setRankSort(')
+    assert "activatePanel('price')" in _js_block('function openPricePanel(', 'function closePricePanel(')
+    assert "activatePanel('search')" in _js_block('function openSearchUI(', 'function activeRawData(')
+    # 지도 빈 곳 클릭 → 검색/금액 팝오버 정리
+    assert 'function closeMapPopovers(' in APP_JS
+    assert "addListener(map, 'click', closeMapPopovers)" in APP_JS
+
+
+def test_frontend_detail_has_summary_and_area_tabs():
+    summary = _js_block('function buildDetailSummary(', '// 전용면적(평형)별 필터 탭')
+    for snippet in ('ds-price', '전용 3.3㎡당', 'P.formatManwon(s.perPyeong)', 'P.formatUkDelta(s.deltaUk)', '기간 최고', '기간 최저'):
+        assert snippet in summary
+    chips = _js_block('function buildAreaChips(', 'function buildCombinedHistorySection(')
+    assert 'data-area' in chips
+    assert 'detail-area-chips' in chips
+    assert 'function setDetailArea(' in APP_JS
+    assert 'P.filterHistoryByArea(' in APP_JS
+    assert '.area-chip.active' in STYLE_CSS
+    # 탭을 누르면 차트와 내역이 같이 다시 그려진다
+    assert 'P.filterHistoryByArea(trade.history, detailArea)' in APP_JS
+
+
+def test_frontend_ranking_has_sort_and_prices():
+    for snippet in ('data-sort="count"', 'data-sort="price"', 'data-sort="recent"', 'id="rankSort"'):
+        assert snippet in INDEX_HTML
+    assert 'function setRankSort(' in APP_JS
+    assert 'P.sortPoints(' in APP_JS
+    assert 'rankValueHtml(' in APP_JS
+    assert 'rank-price' in APP_JS and '.rank-price' in STYLE_CSS
+    # 허가 모드에는 금액이 없어 최고가 정렬을 숨긴다
+    assert 'permit-mode' in APP_JS
+    assert '.ranking-sort.permit-mode' in STYLE_CSS
+    # 검색 결과 행에도 최근 실거래가
+    assert 'item-price' in APP_JS and '.item-price' in STYLE_CSS
+
+
+def test_frontend_brand_icons_and_theme():
+    assert '"theme_color": "#0f172a"' in MANIFEST
+    assert '"background_color": "#0f172a"' in MANIFEST
+    for icon in ('icon-32.png', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'):
+        assert icon in MANIFEST
+        assert (Path(__file__).parent / 'images' / icon).exists()
+    assert 'href="./images/icon-32.png"' in INDEX_HTML
+    assert 'href="./images/icon-180.png"' in INDEX_HTML
+    assert 'content="#0f172a"' in INDEX_HTML
+    assert 'images/icon-32.png' in SW_JS
+    assert 'howmuch-home-v3' in SW_JS
+    assert (Path(__file__).parent / 'generate_icons.py').exists()
+    assert (Path(__file__).parent / 'images' / 'logo-source.png').exists()
+
+
 if __name__ == "__main__":
     # 테스트 목록을 손으로 관리하지 않고 pytest로 모아서 실행한다
     # (예전에는 unittest로 실행하면 0건, 목록이 pytest 수집과 어긋나는 문제가 있었다).

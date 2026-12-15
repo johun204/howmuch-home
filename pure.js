@@ -125,6 +125,174 @@
         return `${formatEok(max)}억 이하`;
     }
 
+    // -------------------- 면적 / 가격 표기 -------------------- //
+    const PYEONG_M2 = 3.305785;   // 1평 = 3.305785㎡
+
+    function recordArea(item) {
+        if (!item) return null;
+        const n = Number(String(item.excluUseAr == null ? '' : item.excluUseAr).replace(/[^0-9.]/g, ''));
+        return isFinite(n) && n > 0 ? n : null;
+    }
+
+    // 84.858 -> '84.9㎡' (정확한 전용면적 표기)
+    function formatArea(area) {
+        if (area == null || !isFinite(area) || area <= 0) return '';
+        const rounded = Math.round(area * 10) / 10;
+        return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}㎡`;
+    }
+
+    // 면적 탭·배지용 구간: 84.858㎡ -> 84, 59.97㎡ -> 59 (관행상 '84㎡형·59㎡형')
+    function areaBand(area) {
+        if (area == null || !isFinite(area) || area <= 0) return null;
+        return Math.floor(area);
+    }
+
+    function formatBand(band) {
+        return band == null || !isFinite(band) ? '' : `${band}㎡`;
+    }
+
+    function comma(n) {
+        return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    }
+
+    // 만원 단위 -> '6,116만'
+    function formatManwon(value) {
+        if (value == null || !isFinite(value)) return '-';
+        return `${comma(value)}만`;
+    }
+
+    // 억 단위 -> '17.1억' / '9억'
+    function formatUk(uk) {
+        if (uk == null || !isFinite(uk)) return '-';
+        const v = Math.round(uk * 10) / 10;
+        return `${Number.isInteger(v) ? v : v.toFixed(1)}억`;
+    }
+
+    // 등락 표기: +1.2억 / -5,000만
+    function formatUkDelta(delta) {
+        if (delta == null || !isFinite(delta) || Math.abs(delta) < 0.005) return null;
+        const sign = delta > 0 ? '+' : '-';
+        const abs = Math.abs(delta);
+        if (abs >= 0.995) {
+            const v = Math.round(abs * 10) / 10;
+            return `${sign}${Number.isInteger(v) ? v : v.toFixed(1)}억`;
+        }
+        return `${sign}${comma(Math.round(abs * 10000))}만`;
+    }
+
+    // 전용 3.3㎡(평)당 가격(만원). 157,000만원 / 84.858㎡ -> 6,116만
+    function pricePerPyeong(item) {
+        const area = recordArea(item);
+        const uk = recordPriceUk(item);
+        if (area == null || uk == null) return null;
+        return Math.round((uk * 10000) / (area / PYEONG_M2));
+    }
+
+    /**
+     * 한 단지의 거래 내역 요약: 최근 거래·직전 동일 면적 거래·등락·기간 최고/최저·면적 구간.
+     * history는 aggregateData가 최신순으로 정렬해 둔다.
+     */
+    function summarizeTrades(history) {
+        const rows = (history || [])
+            .map(item => ({ item, date: parseDateString(item.date), area: recordArea(item), uk: recordPriceUk(item) }))
+            .filter(row => row.date);
+        rows.sort((a, b) => b.date - a.date || String(b.item.date).localeCompare(String(a.item.date)));
+
+        const bands = {};
+        rows.forEach(row => {
+            const band = areaBand(row.area);
+            if (band == null) return;
+            bands[band] = (bands[band] || 0) + 1;
+        });
+        const areaBands = Object.keys(bands).map(Number).sort((a, b) => a - b)
+            .map(band => ({ band, label: formatBand(band), count: bands[band] }));
+
+        const priced = rows.filter(row => row.uk != null);
+        if (!priced.length) {
+            return { latest: null, prev: null, prevSameArea: null, deltaUk: null, minUk: null, maxUk: null, perPyeong: null, count: rows.length, areaBands };
+        }
+        const latest = priced[0];
+        const prevSame = priced.slice(1).find(row => areaBand(row.area) === areaBand(latest.area)) || null;
+        // 같은 면적 거래가 없으면 바로 직전 거래와 비교한다.
+        const prev = prevSame || priced[1] || null;
+        const prices = priced.map(row => row.uk);
+        return {
+            latest: { date: latest.item.date, area: latest.area, floor: latest.item.floor, uk: latest.uk },
+            prev: prev ? { date: prev.item.date, area: prev.area, floor: prev.item.floor, uk: prev.uk, sameArea: !!prevSame } : null,
+            prevSameArea: prevSame ? { date: prevSame.item.date, area: prevSame.area, floor: prevSame.item.floor, uk: prevSame.uk } : null,
+            deltaUk: prev ? Number((latest.uk - prev.uk).toFixed(2)) : null,
+            minUk: Math.min.apply(null, prices),
+            maxUk: Math.max.apply(null, prices),
+            perPyeong: pricePerPyeong(latest.item),
+            count: rows.length,
+            areaBands,
+        };
+    }
+
+    function filterHistoryByArea(history, band) {
+        if (band == null) return history || [];
+        return (history || []).filter(item => areaBand(recordArea(item)) === band);
+    }
+
+    function shorten(text, max) {
+        const t = String(text == null ? '' : text);
+        if (!max || t.length <= max) return t;
+        return `${t.slice(0, max - 1)}…`;
+    }
+
+    // 지도 핀(시안 3: 정보 강조형)에 들어갈 문구
+    function pinContent(point, mode) {
+        const name = buildDisplayName(point);
+        if (mode === 'permit') {
+            return { kind: 'permit', top: '토지허가', main: `${point.count}건`, name: shorten(name, 11) };
+        }
+        const summary = summarizeTrades(point.history);
+        const band = summary.latest ? areaBand(summary.latest.area) : null;
+        return {
+            kind: 'trade',
+            top: band != null ? formatBand(band) : '실거래',
+            main: summary.latest ? formatUk(summary.latest.uk) : `${point.count}건`,
+            name: `${shorten(name, 7)} · ${point.count}건`,
+        };
+    }
+
+    // 순위·검색 행에 쓰는 요약(최근 거래가·최고가·최근 거래일)
+    function pointSummary(point) {
+        const summary = summarizeTrades(point && point.history);
+        return {
+            recentUk: summary.latest ? summary.latest.uk : null,
+            recentAreaLabel: summary.latest && summary.latest.area != null ? formatArea(summary.latest.area) : '',
+            recentBandLabel: summary.latest && summary.latest.area != null ? formatBand(areaBand(summary.latest.area)) : '',
+            recentDate: summary.latest ? summary.latest.date : '',
+            maxUk: summary.maxUk,
+            count: point ? point.count : 0,
+        };
+    }
+
+    /**
+     * 순위 정렬: count(거래 많은 순) / price(최고가 순) / recent(최근 거래 순).
+     * 허가 데이터에는 금액이 없어 price는 건수 순으로 떨어진다.
+     */
+    function sortPoints(points, key) {
+        const list = (points || []).slice();
+        const summaries = new Map(list.map(point => [point, pointSummary(point)]));
+        const priceOf = point => summaries.get(point).maxUk;
+        const dateOf = point => summaries.get(point).recentDate || '';
+        list.sort((a, b) => {
+            if (key === 'price') {
+                const pa = priceOf(a), pb = priceOf(b);
+                const diff = (pb == null ? -1 : pb) - (pa == null ? -1 : pa);
+                if (diff) return diff;
+            } else if (key === 'recent') {
+                const diff = dateOf(b).localeCompare(dateOf(a));
+                if (diff) return diff;
+            }
+            return b.count - a.count
+                || String(a.address || '').localeCompare(String(b.address || ''));
+        });
+        return list;
+    }
+
     // 허가 데이터의 구별 공통 조회기간(permitSafeDays)이 0/null이면 클램프하지 않는다.
     // 예전에는 Math.min(period, 0) = 0이 되어 지도가 하루치로 붕괴했다.
     function effectivePermitPeriod(period, safeDays) {
@@ -359,6 +527,9 @@
         hoursSinceText, daysSinceDateString, filterByPeriod, coveredDays,
         dealAmountToUk, formatToUk, recordPriceUk, priceFilterActive, filterByPrice,
         formatEok, priceRangeLabel, effectivePermitPeriod,
+        PYEONG_M2, recordArea, formatArea, areaBand, formatBand, comma, formatManwon,
+        formatUk, formatUkDelta, pricePerPyeong, summarizeTrades, filterHistoryByArea,
+        shorten, pinContent, pointSummary, sortPoints,
         CHOSUNG_LIST, toChosung, isChosungOnly, keywordScore, searchScore, searchItems,
         buildDisplayName, aggregateData, computeStatsBy, sigunguStats, dongStats,
         computeBreaks, choroColorScale, pinTier, clusterTier, buildLastUpdatedStatus,

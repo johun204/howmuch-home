@@ -227,5 +227,102 @@ test('buildLastUpdatedStatus는 실패/부분실패/지연을 구분한다', () 
     assert.strictEqual(ok.tone, '');
 });
 
+// -------------------- 면적·가격 요약 (상세 카드 · 핀) -------------------- //
+test('areaBand/formatArea는 전용면적을 84㎡형 구간과 정확 표기로 나눈다', () => {
+    assert.strictEqual(P.areaBand(84.858), 84);
+    assert.strictEqual(P.areaBand(59.97), 59);
+    assert.strictEqual(P.areaBand(null), null);
+    assert.strictEqual(P.formatBand(84), '84㎡');
+    assert.strictEqual(P.formatArea(84.858), '84.9㎡');
+    assert.strictEqual(P.formatArea(84), '84㎡');
+});
+
+test('formatUk/formatUkDelta는 억·만 단위를 읽기 쉽게 쓴다', () => {
+    assert.strictEqual(P.formatUk(17.1), '17.1억');
+    assert.strictEqual(P.formatUk(9), '9억');
+    assert.strictEqual(P.formatUk(15.66), '15.7억');
+    assert.strictEqual(P.formatUkDelta(1.2), '+1.2억');
+    assert.strictEqual(P.formatUkDelta(-0.5), '-5,000만');
+    assert.strictEqual(P.formatUkDelta(0), null);
+    assert.strictEqual(P.formatUkDelta(null), null);
+});
+
+test('pricePerPyeong은 전용 3.3㎡당 가격을 만원으로 낸다', () => {
+    // 157,000만원 / (84.858㎡ / 3.305785) = 6,116만원
+    assert.strictEqual(P.pricePerPyeong({ dealAmount: '157,000', excluUseAr: '84.858' }), 6116);
+    assert.strictEqual(P.pricePerPyeong({ dealAmount: '157,000' }), null);
+    assert.strictEqual(P.pricePerPyeong({ excluUseAr: '84.858' }), null);
+    assert.strictEqual(P.formatManwon(6116), '6,116만');
+});
+
+test('summarizeTrades는 최근 거래·동일면적 등락·최고/최저·면적 구간을 낸다', () => {
+    const history = [
+        { date: '20261203', excluUseAr: '84.858', dealAmount: '157,000', floor: '4' },
+        { date: '20261120', excluUseAr: '84.93', dealAmount: '145,000', floor: '12' },
+        { date: '20261015', excluUseAr: '59.97', dealAmount: '112,000', floor: '3' },
+    ];
+    const s = P.summarizeTrades(history);
+    assert.strictEqual(s.latest.uk, 15.7);
+    assert.strictEqual(s.latest.floor, '4');
+    assert.strictEqual(s.prev.sameArea, true);
+    assert.strictEqual(s.deltaUk, 1.2);
+    assert.strictEqual(P.formatUkDelta(s.deltaUk), '+1.2억');
+    assert.strictEqual(s.minUk, 11.2);
+    assert.strictEqual(s.maxUk, 15.7);
+    assert.strictEqual(s.perPyeong, 6116);
+    assert.deepStrictEqual(s.areaBands.map(b => b.label), ['59㎡', '84㎡']);
+    assert.deepStrictEqual(s.areaBands.map(b => b.count), [1, 2]);
+});
+
+test('summarizeTrades는 같은 면적 거래가 없으면 직전 거래와 비교한다', () => {
+    const s = P.summarizeTrades([
+        { date: '20261203', excluUseAr: '84.858', dealAmount: '157,000', floor: '4' },
+        { date: '20261015', excluUseAr: '59.97', dealAmount: '112,000', floor: '3' },
+    ]);
+    assert.strictEqual(s.prev.sameArea, false);
+    assert.strictEqual(s.deltaUk, 4.5);
+    const empty = P.summarizeTrades([]);
+    assert.strictEqual(empty.latest, null);
+    assert.strictEqual(empty.deltaUk, null);
+});
+
+test('filterHistoryByArea는 선택한 평형만 남긴다', () => {
+    const history = [
+        { date: '20261203', excluUseAr: '84.858', dealAmount: '157,000' },
+        { date: '20261015', excluUseAr: '59.97', dealAmount: '112,000' },
+    ];
+    assert.strictEqual(P.filterHistoryByArea(history, 84).length, 1);
+    assert.strictEqual(P.filterHistoryByArea(history, null).length, 2);
+});
+
+test('pinContent는 핀에 넣을 면적·가격·단지명을 만든다', () => {
+    const point = {
+        aptNm: '마포한강', place_name: '마포한강', count: 4,
+        history: [
+            { date: '20261203', excluUseAr: '84.858', dealAmount: '171,000', floor: '4' },
+            { date: '20261120', excluUseAr: '84.93', dealAmount: '159,000', floor: '12' },
+        ],
+    };
+    const trade = P.pinContent(point, 'trade');
+    assert.strictEqual(trade.top, '84㎡');
+    assert.strictEqual(trade.main, '17.1억');
+    assert.strictEqual(trade.name, '마포한강 · 4건');
+
+    const permit = P.pinContent({ aptNm: '마포한강', place_name: '마포한강', count: 2, history: [{ date: '20261209' }] }, 'permit');
+    assert.strictEqual(permit.kind, 'permit');
+    assert.strictEqual(permit.top, '토지허가');
+    assert.strictEqual(permit.main, '2건');
+});
+
+test('sortPoints는 거래 많은 순·최고가 순·최근 거래 순으로 정렬한다', () => {
+    const a = { aptNm: 'A', count: 2, address: 'a', history: [{ date: '20261203', excluUseAr: '84', dealAmount: '100,000' }] };
+    const b = { aptNm: 'B', count: 5, address: 'b', history: [{ date: '20261101', excluUseAr: '84', dealAmount: '300,000' }] };
+    const c = { aptNm: 'C', count: 3, address: 'c', history: [{ date: '20261210', excluUseAr: '59', dealAmount: '80,000' }] };
+    const names = (key) => P.sortPoints([a, b, c], key).map(p => p.aptNm).join('');
+    assert.strictEqual(names('count'), 'BCA');
+    assert.strictEqual(names('price'), 'BAC');
+    assert.strictEqual(names('recent'), 'CAB');
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

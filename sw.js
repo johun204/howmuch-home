@@ -6,7 +6,7 @@
  *  - 오프라인/실패: 마지막으로 성공한 캐시로 응답한다(지하철 등에서도 지도 데이터 확인).
  * 카카오 SDK·타일처럼 다른 출처 리소스는 건드리지 않는다.
  */
-const CACHE_VERSION = 'howmuch-home-v2';
+const CACHE_VERSION = 'howmuch-home-v3';
 
 const PRECACHE_URLS = [
     './',
@@ -15,9 +15,9 @@ const PRECACHE_URLS = [
     './pure.js',
     './app.js',
     './site.webmanifest',
-    './images/favicon-32x32.png',
-    './images/icon-192x192.png',
-    './images/icon-512x512.png',
+    './images/icon-32.png',
+    './images/icon-192.png',
+    './images/icon-512.png',
 ];
 
 self.addEventListener('install', event => {

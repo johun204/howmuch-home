@@ -10,13 +10,14 @@
     <meta property="og:type" content="website">
     <meta property="og:title" content="얼마집">
     <meta property="og:description" content="서울·경기 아파트 실거래가와 토지거래허가 정보를 카카오맵에서 한눈에 확인하는 얼마집.">
-    <meta property="og:image" content="./images/icon-512x512.png">
+    <meta property="og:image" content="./images/icon-512.png">
 
     <link rel="icon" type="image/png" sizes="16x16" href="./images/favicon-16x16.png">
-    <link rel="icon" type="image/png" sizes="32x32" href="./images/favicon-32x32.png">
-    <link rel="apple-touch-icon" sizes="180x180" href="./images/apple-touch-icon.png">
+    <link rel="icon" type="image/png" sizes="32x32" href="./images/icon-32.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="./images/icon-180.png">
     <link rel="manifest" href="./site.webmanifest">
-    <meta name="theme-color" content="#2c8ec9">
+    <meta name="theme-color" content="#0f172a">
+    <meta name="color-scheme" content="light">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="얼마집">
@@ -40,6 +41,11 @@
             <button class="ranking-close-btn" id="rankingClose" aria-label="순위 닫기">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4 6.4 5Z"/></svg>
             </button>
+        </div>
+        <div class="ranking-sort" id="rankSort" role="group" aria-label="순위 정렬 기준">
+            <button class="rank-sort-btn active" data-sort="count" aria-pressed="true">거래 많은 순</button>
+            <button class="rank-sort-btn" data-sort="price" aria-pressed="false">최고가 순</button>
+            <button class="rank-sort-btn" data-sort="recent" aria-pressed="false">최근 거래 순</button>
         </div>
         <div class="ranking-content" id="rankingContent"></div>
     </div>
