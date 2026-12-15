@@ -229,6 +229,98 @@
         };
     }
 
+    // -------------------- 면적(전용㎡) 필터 -------------------- //
+    function areaFilterActive(min, max) {
+        return min != null || max != null;
+    }
+
+    // 전용면적(㎡) 범위로 거른다. 금액 필터처럼 면적을 모르는 건은 제외한다.
+    function filterByArea(data, min, max) {
+        if (!areaFilterActive(min, max)) return data;
+        return data.filter(item => {
+            const area = recordArea(item);
+            if (area == null) return false;
+            if (min != null && area < min) return false;
+            if (max != null && area > max) return false;
+            return true;
+        });
+    }
+
+    function formatAreaNumber(value) {
+        const n = Math.round(Number(value) * 10) / 10;
+        return Number.isInteger(n) ? String(n) : n.toFixed(1);
+    }
+
+    function areaRangeLabel(min, max) {
+        if (!areaFilterActive(min, max)) return '';
+        if (min != null && max != null) return `${formatAreaNumber(min)}~${formatAreaNumber(max)}㎡`;
+        if (min != null) return `${formatAreaNumber(min)}㎡ 이상`;
+        return `${formatAreaNumber(max)}㎡ 이하`;
+    }
+
+    // -------------------- 평형대 클러스터링 -------------------- //
+    // 59.87㎡·59.99㎡·60㎡처럼 소수점 차이가 같은 평형이 탭·그래프 선으로 쪼개지는 것을
+    // 묶는다. 기준은 그룹 중심(최소~최대의 한가운데)에서 3㎡(약 1평) 이내.
+    const AREA_CLUSTER_TOLERANCE = 3;
+
+    /**
+     * 전용면적 목록을 오름차순으로 묶어 평형대 그룹을 만든다.
+     * 반환: [{ areas: [정확한 면적...], center, band, min, max, label }]
+     * label은 한 면적이면 '84㎡', 여럿이면 '84㎡대'(58~61㎡ → 59㎡대, 82~86㎡ → 84㎡대).
+     */
+    function clusterAreaGroups(areas, tolerance) {
+        const tol = tolerance == null ? AREA_CLUSTER_TOLERANCE : tolerance;
+        const values = [...new Set((areas || [])
+            .map(a => Number(a))
+            .filter(a => isFinite(a) && a > 0))].sort((a, b) => a - b);
+        const raw = [];
+        let current = null;
+        values.forEach(area => {
+            if (!current) {
+                current = { areas: [area] };
+                raw.push(current);
+                return;
+            }
+            const min = current.areas[0];
+            const max = current.areas[current.areas.length - 1];
+            const center = (Math.min(min, area) + Math.max(max, area)) / 2;
+            const fits = current.areas.concat(area).every(a => Math.abs(a - center) <= tol + 1e-9);
+            if (fits) current.areas.push(area);
+            else {
+                current = { areas: [area] };
+                raw.push(current);
+            }
+        });
+        return raw.map(group => {
+            const center = group.areas.reduce((s, v) => s + v, 0) / group.areas.length;
+            const band = Math.floor(center);
+            return {
+                areas: group.areas.slice(),
+                center,
+                band,
+                min: group.areas[0],
+                max: group.areas[group.areas.length - 1],
+                label: group.areas.length === 1 ? formatBand(band) : `${formatBand(band)}대`,
+            };
+        });
+    }
+
+    // 면적이 속한 그룹을 찾는다(좌표·문자열 오차 없이 정확한 값 비교).
+    function areaGroupOf(groups, area) {
+        const value = Number(area);
+        if (!isFinite(value)) return null;
+        return (groups || []).find(group => group.areas.some(a => Math.abs(a - value) < 0.005)) || null;
+    }
+
+    // 선택한 평형대 그룹의 거래만 남긴다(group은 clusterAreaGroups 결과).
+    function filterHistoryByAreaGroup(history, group) {
+        if (!group) return (history || []).slice();
+        return (history || []).filter(item => {
+            const area = recordArea(item);
+            return area != null && group.areas.some(a => Math.abs(a - area) < 0.005);
+        });
+    }
+
     function filterHistoryByArea(history, band) {
         if (band == null) return history || [];
         return (history || []).filter(item => areaBand(recordArea(item)) === band);
@@ -664,6 +756,8 @@
         formatEok, priceRangeLabel, effectivePermitPeriod,
         PYEONG_M2, recordArea, formatArea, areaBand, formatBand, comma, formatManwon,
         formatUk, formatUkDelta, pricePerPyeong, summarizeTrades, filterHistoryByArea,
+        areaFilterActive, filterByArea, areaRangeLabel, formatAreaNumber,
+        AREA_CLUSTER_TOLERANCE, clusterAreaGroups, areaGroupOf, filterHistoryByAreaGroup,
         shorten, pinContent, pointSummary, sortPoints,
         CHOSUNG_LIST, toChosung, isChosungOnly, keywordScore, searchScore, searchItems,
         buildDisplayName, aggregateData, computeStatsBy, sigunguStats, dongStats,

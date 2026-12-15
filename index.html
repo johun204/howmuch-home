@@ -64,6 +64,9 @@
             <button class="price-trigger-btn" id="priceTrigger" aria-label="금액 범위 설정" aria-expanded="false" title="금액 범위 설정">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4-2v-4L3 5Z"/></svg><span id="priceTriggerLabel">금액</span>
             </button>
+            <button class="price-trigger-btn" id="areaTrigger" aria-label="면적 범위 설정" aria-expanded="false" title="면적 범위 설정">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v2H3V4Zm0 14h18v2H3v-2ZM6 8h2v8H6V8Zm5 2h2v6h-2v-6Zm5-2h2v8h-2V8Z"/></svg><span id="areaTriggerLabel">면적</span>
+            </button>
             <button class="search-trigger-btn" id="searchTrigger" aria-label="단지 검색">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 3a7.5 7.5 0 0 1 5.9 12.1l4.8 4.8-1.4 1.4-4.8-4.8A7.5 7.5 0 1 1 10.5 3Zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11Z"/></svg>
             </button>
@@ -94,6 +97,27 @@
             <div class="price-actions">
                 <button class="price-reset-btn" id="priceReset">초기화</button>
                 <button class="price-apply-btn" id="priceApply">적용</button>
+            </div>
+        </div>
+        <!-- 면적(전용㎡) 범위 필터: 실거래 데이터에만 적용된다(허가 데이터에는 면적이 없음) -->
+        <div class="price-panel area-panel" id="areaPanel">
+            <div class="price-panel-head">면적 범위 <span class="price-unit-note">(전용㎡)</span></div>
+            <div class="price-presets">
+                <button class="price-chip" data-min="" data-max="">전체</button>
+                <button class="price-chip" data-min="" data-max="60">~60㎡ 소형</button>
+                <button class="price-chip" data-min="60" data-max="85">60~85㎡ 국민평형</button>
+                <button class="price-chip" data-min="85" data-max="115">85~115㎡ 중형</button>
+                <button class="price-chip" data-min="115" data-max="">115㎡~ 대형</button>
+            </div>
+            <div class="price-inputs">
+                <input type="number" id="areaMinInput" class="price-input" placeholder="최소" min="0" step="1" inputmode="numeric" aria-label="최소 면적(전용㎡)">
+                <span class="price-tilde">~</span>
+                <input type="number" id="areaMaxInput" class="price-input" placeholder="최대" min="0" step="1" inputmode="numeric" aria-label="최대 면적(전용㎡)">
+                <span class="price-input-unit">㎡</span>
+            </div>
+            <div class="price-actions">
+                <button class="price-reset-btn" id="areaReset">초기화</button>
+                <button class="price-apply-btn" id="areaApply">적용</button>
             </div>
         </div>
     </div>

@@ -227,6 +227,68 @@ test('sigunguStats/dongStats는 시군구·동 단위로 건수를 합산한다'
     assert.strictEqual(dong['성남시 분당구 정자동'], undefined);   // 경기도는 동 경계 없음
 });
 
+// -------------------- 면적 필터 -------------------- //
+test('filterByArea는 전용㎡ 범위로 거르고 면적 없는 건은 뺀다', () => {
+    const data = [
+        { excluUseAr: '59.97' }, { excluUseAr: '84.858' }, { excluUseAr: '135.2' },
+        { excluUseAr: '' }, {},
+    ];
+    assert.strictEqual(P.filterByArea(data, null, 60).length, 1);
+    assert.strictEqual(P.filterByArea(data, 60, 85).length, 1);
+    assert.strictEqual(P.filterByArea(data, 85, null).length, 1);
+    assert.strictEqual(P.filterByArea(data, null, null).length, 5);
+    assert.strictEqual(P.areaFilterActive(null, null), false);
+    assert.strictEqual(P.areaFilterActive(null, 60), true);
+});
+
+test('areaRangeLabel은 면적 범위 문구를 만든다', () => {
+    assert.strictEqual(P.areaRangeLabel(null, null), '');
+    assert.strictEqual(P.areaRangeLabel(60, 85), '60~85㎡');
+    assert.strictEqual(P.areaRangeLabel(115, null), '115㎡ 이상');
+    assert.strictEqual(P.areaRangeLabel(null, 60), '60㎡ 이하');
+    assert.strictEqual(P.areaRangeLabel(84.5, null), '84.5㎡ 이상');
+});
+
+// -------------------- 평형대 클러스터링 -------------------- //
+test('clusterAreaGroups는 3㎡ 이내 면적을 하나의 평형대로 묶는다', () => {
+    // 소수점 차이로 쪼개지던 59.87/59.99/60㎡ → '59㎡대' 하나
+    const groups = P.clusterAreaGroups([59.87, 59.99, 60]);
+    assert.strictEqual(groups.length, 1);
+    assert.strictEqual(groups[0].label, '59㎡대');
+    assert.deepStrictEqual(groups[0].areas, [59.87, 59.99, 60]);
+    // 58~61 → 59㎡대, 82~86 → 84㎡대
+    const g58 = P.clusterAreaGroups([58, 61]);
+    assert.strictEqual(g58.length, 1);
+    assert.strictEqual(g58[0].label, '59㎡대');
+    const g82 = P.clusterAreaGroups([82, 86]);
+    assert.strictEqual(g82.length, 1);
+    assert.strictEqual(g82[0].label, '84㎡대');
+    // 기존 대표 84.858은 그대로 '84㎡대'
+    assert.strictEqual(P.clusterAreaGroups([84.858, 84.93])[0].label, '84㎡대');
+});
+
+test('clusterAreaGroups는 3㎡를 넘으면 평형대를 나눈다', () => {
+    const groups = P.clusterAreaGroups([59.97, 84.858, 135.42]);
+    assert.strictEqual(groups.length, 3);
+    assert.deepStrictEqual(groups.map(g => g.label), ['59㎡', '84㎡', '135㎡']);
+    // 한 면적만 있으면 '대' 없이 구간 라벨을 쓴다
+    assert.strictEqual(P.clusterAreaGroups([84.858])[0].label, '84㎡');
+    assert.strictEqual(P.clusterAreaGroups([]).length, 0);
+});
+
+test('areaGroupOf/filterHistoryByAreaGroup는 선택한 평형대만 남긴다', () => {
+    const groups = P.clusterAreaGroups([59.87, 59.99, 60, 84.858]);
+    const g59 = P.areaGroupOf(groups, 59.99);
+    assert.strictEqual(g59.label, '59㎡대');
+    const history = [
+        { date: '20261201', excluUseAr: '59.87', dealAmount: '50,000' },
+        { date: '20261202', excluUseAr: '84.858', dealAmount: '90,000' },
+    ];
+    assert.strictEqual(P.filterHistoryByAreaGroup(history, g59).length, 1);
+    assert.strictEqual(P.filterHistoryByAreaGroup(history, null).length, 2);
+    assert.strictEqual(P.areaGroupOf(groups, '70'), null);
+});
+
 test('buildDisplayName은 단지명과 카카오 이름이 다르면 함께 보여준다', () => {
     assert.strictEqual(P.buildDisplayName({ aptNm: '경희궁자이(2단지)', place_name: '경희궁자이2단지아파트' }), '경희궁자이(2단지)(경희궁자이2단지아파트)');
     assert.strictEqual(P.buildDisplayName({ aptNm: '잠실엘스', place_name: '잠실엘스아파트' }), '잠실엘스');

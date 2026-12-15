@@ -33,12 +33,9 @@
         trade: { head: '#ffffff', headText: '#0f172a', body: '#059669', bodyText: '#ffffff' },
         permit: { head: '#ffffff', headText: '#0f172a', body: '#4338ca', bodyText: '#ffffff' },
     };
-    const CLUSTER_THEME = {
-        small: { background: '#10b981', color: '#ffffff' },
-        medium: { background: '#f59e0b', color: '#1f2937' },
-        large: { background: '#0f172a', color: '#ffffff' },
-    };
     const AREA_LINE_COLORS = ['#0f766e', '#0f172a', '#0284c7', '#f59e0b', '#7c3aed', '#db2777', '#059669'];
+    // 클러스터 카드 바디 색(시안 3 핀과 같은 팔레트): 실거래=에메랄드, 허가=인디고
+    const CLUSTER_BODY_COLOR = { trade: '#059669', permit: '#4338ca' };
 
     // -------------------- 상태 -------------------- //
     let map = null;
@@ -90,6 +87,8 @@
     let selectedDistrict = null;
     let detailKey = null;
     let searchLimit = SEARCH_PAGE;
+    let areaMin = null;   // 면적(전용㎡) 필터: 금액 필터와 같은 패턴
+    let areaMax = null;
 
     // -------------------- 유틸 -------------------- //
     function $(id) { return document.getElementById(id); }
@@ -307,7 +306,9 @@
             polygon.setZIndex(zIndex);
             kakao.maps.event.addListener(polygon, 'mouseover', () => hoverFeature(feature, true));
             kakao.maps.event.addListener(polygon, 'mouseout', () => hoverFeature(feature, false));
-            kakao.maps.event.addListener(polygon, 'click', () => zoomToFeature(feature));
+            kakao.maps.event.addListener(polygon, 'click', (mouseEvent) => {
+                zoomToFeature(feature, mouseEvent && mouseEvent.latLng);
+            });
             return polygon;
         });
         return feature.polygons;
@@ -380,16 +381,14 @@
         return !!focusedFeature && feature === focusedFeature;
     }
 
-    function zoomToFeature(feature) {
-        const b = feature.bounds;
-        const bounds = new kakao.maps.LatLngBounds(
-            new kakao.maps.LatLng(b.minLat, b.minLng),
-            new kakao.maps.LatLng(b.maxLat, b.maxLng));
-        map.setBounds(bounds);
-        // 동을 눌렀을 때는 개별 핀이 보이는 레벨까지 확대해 준다.
-        if (feature.kind === 'dong' && map.getLevel() > MARKER_MAX_LEVEL) {
-            map.setLevel(MARKER_MAX_LEVEL);
-        }
+    // 폴리곤을 누르면 구역 전체에 맞추지 않고 클릭한 지점 쪽으로 줌인한다.
+    // 화성시·남양주시처럼 넓은 경기도 시를 눌렀을 때 setBounds가 오히려 줌아웃시키던 문제.
+    function zoomToFeature(feature, latLng) {
+        const level = map.getLevel();
+        const target = latLng || new kakao.maps.LatLng(feature.centroid[0], feature.centroid[1]);
+        // 현재 레벨보다 2단계 확대(레벨 2 이하에서는 더 이상 확대하지 않는다), 절대 줌아웃 금지.
+        const targetLevel = Math.min(level, Math.max(2, level - 2));
+        map.setLevel(targetLevel, { anchor: target, animate: true });
     }
 
     // 카카오 레벨은 작을수록 확대다. 멀리서(레벨 큼)는 색을 진하게, 확대할수록 옅게 해서
@@ -481,10 +480,11 @@
 
     // -------------------- 마커 / 클러스터 -------------------- //
     const pinImageCache = new Map();
-    // 시안 3 핀: 위 흰 박스(대표 전용면적) + 아래 색 박스(실거래가) + 단지명 라벨
-    const PIN_WIDTH = 132;
-    const PIN_HEIGHT = 96;
-    const PIN_TIP_Y = 78;   // 좌표에 꽂히는 꼬리 끝
+    // 시안 3 핀(슬림형): 위 흰 박스(대표 전용면적) + 아래 색 박스(실거래가) + 단지명 라벨.
+    // 132×96이 지도를 많이 가려 84×58로 줄였다(면적 기준 약 63% 축소, 앵커는 꼬리 끝).
+    const PIN_WIDTH = 84;
+    const PIN_HEIGHT = 58;
+    const PIN_TIP_Y = 48;   // 좌표에 꽂히는 꼬리 끝
 
     function markerLabel(pt) {
         return P.pinContent(pt, currentMode).name || P.buildDisplayName(pt);
@@ -498,20 +498,20 @@
 
         const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${PIN_WIDTH}" height="${PIN_HEIGHT}" viewBox="0 0 ${PIN_WIDTH} ${PIN_HEIGHT}">`
             // 꼬리는 몸통에 가려지도록 먼저 그린다.
-            + `<path d="M52 58 H80 L66 ${PIN_TIP_Y} Z" fill="${theme.body}" stroke="#ffffff" stroke-width="2.5" stroke-linejoin="round"/>`
-            + `<path d="M18 4 H114 A10 10 0 0 1 124 14 V52 A10 10 0 0 1 114 62 H18 A10 10 0 0 1 8 52 V14 A10 10 0 0 1 18 4 Z" fill="${theme.body}" stroke="#ffffff" stroke-width="2.5"/>`
-            + `<path d="M16.25 5.25 H115.75 A7 7 0 0 1 122.75 12.25 V31 H9.25 V12.25 A7 7 0 0 1 16.25 5.25 Z" fill="${theme.head}"/>`
-            + `<text x="66" y="24.5" text-anchor="middle" font-size="15" font-weight="800" fill="${theme.headText}" font-family="'Malgun Gothic','Apple SD Gothic Neo',sans-serif">${escapeXml(content.top)}</text>`
-            + `<text x="66" y="53" text-anchor="middle" font-size="19" font-weight="800" fill="${theme.bodyText}" font-family="'Malgun Gothic','Apple SD Gothic Neo',sans-serif">${escapeXml(content.main)}</text>`
+            + `<path d="M33 36 H51 L42 ${PIN_TIP_Y} Z" fill="${theme.body}" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>`
+            + `<path d="M11 3 H73 A6 6 0 0 1 79 9 V30 A6 6 0 0 1 73 36 H11 A6 6 0 0 1 5 30 V9 A6 6 0 0 1 11 3 Z" fill="${theme.body}" stroke="#ffffff" stroke-width="2"/>`
+            + `<path d="M10 4 H74 A4.5 4.5 0 0 1 78.5 8.5 V18 H5.5 V8.5 A4.5 4.5 0 0 1 10 4 Z" fill="${theme.head}"/>`
+            + `<text x="42" y="15.5" text-anchor="middle" font-size="10.5" font-weight="800" fill="${theme.headText}" font-family="'Malgun Gothic','Apple SD Gothic Neo',sans-serif">${escapeXml(content.top)}</text>`
+            + `<text x="42" y="32.5" text-anchor="middle" font-size="12.5" font-weight="800" fill="${theme.bodyText}" font-family="'Malgun Gothic','Apple SD Gothic Neo',sans-serif">${escapeXml(content.main)}</text>`
             + (content.name
-                ? `<text x="66" y="90" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a" stroke="#ffffff" stroke-width="3.2" paint-order="stroke" font-family="'Malgun Gothic','Apple SD Gothic Neo',sans-serif">${escapeXml(content.name)}</text>`
+                ? `<text x="42" y="55" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f172a" stroke="#ffffff" stroke-width="2.6" paint-order="stroke" font-family="'Malgun Gothic','Apple SD Gothic Neo',sans-serif">${escapeXml(content.name)}</text>`
                 : '')
             + '</svg>';
 
         const image = new kakao.maps.MarkerImage(
             `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
             new kakao.maps.Size(PIN_WIDTH, PIN_HEIGHT),
-            { offset: new kakao.maps.Point(66, PIN_TIP_Y), alt: `${P.buildDisplayName(pt)} ${content.top} ${content.main}` }
+            { offset: new kakao.maps.Point(42, PIN_TIP_Y), alt: `${P.buildDisplayName(pt)} ${content.top} ${content.main}` }
         );
         pinImageCache.set(signature, image);
         return image;
@@ -526,30 +526,47 @@
             const overlay = cluster.getClusterMarker ? cluster.getClusterMarker() : null;
             const el = overlay && overlay.getContent ? overlay.getContent() : null;
             if (!el) return;
-            if (el.dataset.total === String(shown)) return;   // 같은 숫자면 다시 그리지 않는다
+            if (el.dataset.total === String(shown) && el.dataset.mode === currentMode) return;   // 같으면 다시 그리지 않는다
             el.dataset.total = String(shown);
+            el.dataset.mode = currentMode;
 
-            // 클러스터 말풍선은 SDK가 만든 오버레이 요소 자체를 원으로 만든다.
+            // 클러스터 말풍선은 SDK가 만든 오버레이 요소 자체를 카드로 만든다.
             // (별도 div를 absolute로 얹으면 기준 요소가 없어 위치가 어긋난다)
+            // 시안 3 핀과 패밀리 룩: 위 흰 미니 라벨(N단지) + 아래 색 바디(거래 건수) + 꼬리.
             const tier = P.clusterTier(shown);
-            const palette = CLUSTER_THEME[tier] || CLUSTER_THEME.small;
-            const size = tier === 'large' ? 62 : (tier === 'medium' ? 52 : 40);
+            const body = CLUSTER_BODY_COLOR[currentMode] || CLUSTER_BODY_COLOR.trade;
+            const size = tier === 'large' ? { w: 64, h: 46, label: 10, count: 14 }
+                : (tier === 'medium' ? { w: 56, h: 42, label: 9.5, count: 13 }
+                : { w: 48, h: 38, label: 9, count: 12 });
             const style = el.style;
-            style.width = `${size}px`;
-            style.height = `${size}px`;
+            el.innerHTML = `<span class="cl-gu">${markers.length}단지</span>`
+                + `<span class="cl-count">${shown}건</span>`
+                + `<i class="cl-tail"></i>`;
+            style.width = `${size.w}px`;
+            style.height = `${size.h}px`;
             style.boxSizing = 'border-box';
-            style.borderRadius = '50%';
+            style.borderRadius = '10px';
             style.border = '2px solid #ffffff';
             style.display = 'flex';
-            style.alignItems = 'center';
+            style.flexDirection = 'column';
+            style.alignItems = 'stretch';
             style.justifyContent = 'center';
             style.fontWeight = '800';
-            style.fontSize = tier === 'large' ? '14px' : (tier === 'medium' ? '13px' : '12px');
             style.lineHeight = '1';
-            style.background = palette.background;
-            style.color = palette.color;
+            style.background = body;
+            style.color = '#ffffff';
             style.boxShadow = '0 6px 16px rgba(15, 23, 42, 0.28)';
-            el.textContent = String(shown);
+            style.position = 'relative';
+            style.overflow = 'visible';
+            const labelEl = el.querySelector('.cl-gu');
+            const countEl = el.querySelector('.cl-count');
+            const tailEl = el.querySelector('.cl-tail');
+            if (labelEl) {
+                labelEl.style.fontSize = `${size.label}px`;
+                labelEl.style.padding = '2px 0 3px';
+            }
+            if (countEl) countEl.style.fontSize = `${size.count}px`;
+            if (tailEl) tailEl.style.background = body;
             el.setAttribute('aria-label', `클러스터: 단지 ${markers.length}곳, 거래 ${shown}건`);
         });
     }
@@ -724,7 +741,8 @@
 
     function recomputeAggregates() {
         const tradeRecords = P.filterByPeriod(allTradeData, tradeLastUpdated, currentPeriod);
-        aggregatedTradeData = P.aggregateData(P.filterByPrice(tradeRecords, priceMin, priceMax));
+        aggregatedTradeData = P.aggregateData(
+            P.filterByArea(P.filterByPrice(tradeRecords, priceMin, priceMax), areaMin, areaMax));
         const permitPeriod = P.effectivePermitPeriod(currentPeriod, permitSafeDays);
         aggregatedPermitData = P.aggregateData(P.filterByPeriod(allPermitData, permitLastUpdated, permitPeriod));
         tradeByKey = indexByKey(aggregatedTradeData);
@@ -739,7 +757,7 @@
     // -------------------- 단일 활성 패널 매니저 -------------------- //
     // 순위 · 검색 · 금액 팝오버 · 단지 상세는 한 번에 하나만 열린다.
     // (예전에는 서로를 닫지 않아 레이어가 겹치고 닫기 버튼이 가려졌다)
-    const PANEL_IDS = { ranking: 'rankingPanel', search: 'searchResults', price: 'pricePanel', detail: 'detailCard' };
+    const PANEL_IDS = { ranking: 'rankingPanel', search: 'searchResults', price: 'pricePanel', area: 'areaPanel', detail: 'detailCard' };
 
     function searchUiOpen() {
         return $('searchGroup').style.display === 'flex';
@@ -751,6 +769,8 @@
             if (panel) panel.classList.remove('show');
         } else if (name === 'price') {
             closePricePanel();
+        } else if (name === 'area') {
+            closeAreaPanel();
         } else if (name === 'search') {
             if (searchUiOpen()) closeSearchUI();
             else $('searchResults').style.display = 'none';
@@ -767,9 +787,10 @@
     }
 
     function closeMapPopovers() {
-        // 지도 빈 곳을 눌렀을 때: 검색 결과·금액 팝오버만 닫는다(상세 카드는 ×로 닫는다).
+        // 지도 빈 곳을 눌렀을 때: 검색 결과·금액·면적 팝오버만 닫는다(상세 카드는 ×로 닫는다).
         closePanel('search');
         closePanel('price');
+        closePanel('area');
         const panel = $('rankingPanel');
         if (panel) panel.classList.remove('show');
     }
@@ -786,6 +807,7 @@
 
         updateLastUpdatedLabel();
         updatePriceTrigger();
+        updateAreaTrigger();
         updateNoticeBanner();
         updateLayers();
         if (panelOpen('rankingPanel')) {
@@ -832,7 +854,11 @@
         if (mode === 'permit' && P.priceFilterActive(priceMin, priceMax)) {
             showToast({ message: '토지거래허가 데이터에는 금액 정보가 없어 금액 필터를 적용하지 않습니다.' });
         }
+        if (mode === 'permit' && P.areaFilterActive(areaMin, areaMax)) {
+            showToast({ message: '토지거래허가 데이터에는 면적 정보가 없어 면적 필터를 적용하지 않습니다.' });
+        }
         refreshAfterFilterChange();
+        showUpdateBadge();
         return true;
     }
 
@@ -891,6 +917,63 @@
 
     function resetPriceFilter() {
         setPriceRange(null, null);
+    }
+
+    // -------------------- 면적(전용㎡) 필터 -------------------- //
+    function updateAreaInputs() {
+        const minEl = $('areaMinInput');
+        const maxEl = $('areaMaxInput');
+        if (!minEl || !maxEl) return;
+        minEl.value = areaMin == null ? '' : areaMin;
+        maxEl.value = areaMax == null ? '' : areaMax;
+    }
+
+    function updateAreaTrigger() {
+        const btn = $('areaTrigger');
+        const label = $('areaTriggerLabel');
+        if (!btn || !label) return;
+        const range = P.areaRangeLabel(areaMin, areaMax);
+        label.textContent = range || '면적';
+        btn.classList.toggle('active', !!range);
+        btn.classList.toggle('not-applicable', currentMode === 'permit');
+        btn.setAttribute('aria-expanded', panelOpen('areaPanel') ? 'true' : 'false');
+        btn.title = currentMode === 'permit'
+            ? '토지거래허가 데이터에는 면적 정보가 없습니다'
+            : (range ? `${range} 거래만 표시 중 · 눌러서 변경` : '면적 범위 설정');
+    }
+
+    function openAreaPanel() {
+        if (currentMode === 'permit') {
+            showToast({ message: '토지거래허가 데이터에는 면적 정보가 없어 면적 필터를 적용할 수 없습니다.' });
+            return;
+        }
+        if (panelOpen('areaPanel')) { closeAreaPanel(); return; }
+        activatePanel('area');
+        updateAreaInputs();
+        $('areaPanel').classList.add('show');
+        updateAreaTrigger();
+    }
+
+    function closeAreaPanel() {
+        const panel = $('areaPanel');
+        if (panel) panel.classList.remove('show');
+        updateAreaTrigger();
+    }
+
+    function setAreaRange(min, max) {
+        let lo = (typeof min === 'number' && isFinite(min) && min >= 0) ? min : null;
+        let hi = (typeof max === 'number' && isFinite(max) && max > 0) ? max : null;
+        if (lo != null && hi != null && lo > hi) { const tmp = lo; lo = hi; hi = tmp; }
+        areaMin = lo;
+        areaMax = hi;
+        updateAreaInputs();
+        closeAreaPanel();
+        refreshAfterFilterChange();
+        updateAreaTrigger();
+    }
+
+    function resetAreaFilter() {
+        setAreaRange(null, null);
     }
 
     // -------------------- 검색 -------------------- //
@@ -1082,6 +1165,17 @@
             return;
         }
 
+        const areaActive = currentMode === 'trade' && P.areaFilterActive(areaMin, areaMax);
+        const areaRange = P.areaRangeLabel(areaMin, areaMax);
+        const inArea = P.filterByArea(inPeriod, areaMin, areaMax);
+        if (areaActive && inPeriod.length && !inArea.length) {
+            showToast({
+                message: `${namePart}${areaRange} 범위 밖 거래만 있습니다 (기간 내 ${inPeriod.length}건${info.dateText ? ' · 최근 ' + info.dateText : ''})`,
+                actions: [{ label: '면적 필터 초기화', onClick: () => { resetAreaFilter(); openDetail(key); } }],
+            });
+            return;
+        }
+
         const actions = [];
         if (info.daysAgo != null && info.daysAgo <= 90) {
             actions.push({ label: '90일로 보기', onClick: () => { setPeriod('90'); openDetail(key); } });
@@ -1089,8 +1183,11 @@
         if (priceActive) {
             actions.push({ label: '금액 필터 초기화', onClick: () => { resetPriceFilter(); openDetail(key); } });
         }
+        if (areaActive) {
+            actions.push({ label: '면적 필터 초기화', onClick: () => { resetAreaFilter(); openDetail(key); } });
+        }
         showToast({
-            message: `${namePart}선택한 ${periodBefore}일${priceActive ? '·' + range : ''} 조건에 거래가 없습니다`
+            message: `${namePart}선택한 ${periodBefore}일${priceActive ? '·' + range : ''}${areaActive ? '·' + areaRange : ''} 조건에 거래가 없습니다`
                 + (info.dateText ? ` (마지막 ${info.dateText})` : ''),
             actions,
         });
@@ -1169,6 +1266,7 @@
             empty.className = 'ranking-empty';
             const conditions = [`${escapeHtml(currentPeriod)}일`];
             if (currentMode === 'trade' && P.priceFilterActive(priceMin, priceMax)) conditions.push(escapeHtml(P.priceRangeLabel(priceMin, priceMax)));
+            if (currentMode === 'trade' && P.areaFilterActive(areaMin, areaMax)) conditions.push(escapeHtml(P.areaRangeLabel(areaMin, areaMax)));
             empty.innerHTML = `<p>${conditions.join(' · ')} 조건에 거래가 없습니다.</p>`;
             if (currentMode === 'trade' && P.priceFilterActive(priceMin, priceMax)) {
                 const btn = document.createElement('button');
@@ -1298,7 +1396,18 @@
     }
 
     // -------------------- 상세 카드 -------------------- //
-    let detailArea = null;   // null = 전체, 숫자 = 전용면적 구간(예: 84)
+    let detailArea = null;   // null = 전체, 숫자 = 평형대(묶기 ON이면 그룹 중심, OFF면 전용면적 구간)
+    let clusterAreasOn = true;   // 비슷한 평형 묶기(기본 ON): 59.87/59.99/60㎡를 59㎡대 하나로
+
+    // 선택한 평형(그룹 중심 또는 면적 구간)의 거래 내역만 남긴다.
+    function historyForDetail(trade) {
+        if (!trade) return [];
+        if (clusterAreasOn) {
+            const groups = P.clusterAreaGroups(trade.history.map(h => P.recordArea(h)));
+            return P.filterHistoryByAreaGroup(trade.history, P.areaGroupOf(groups, detailArea));
+        }
+        return P.filterHistoryByArea(trade.history, detailArea);
+    }
 
     function openDetail(key) {
         const trade = tradeByKey[key];
@@ -1332,6 +1441,9 @@
         const note = (trade && P.priceFilterActive(priceMin, priceMax))
             ? `<div class="popup-filter-note">${escapeHtml(P.priceRangeLabel(priceMin, priceMax))} 거래만 표시</div>`
             : '';
+        const areaNote = (trade && P.areaFilterActive(areaMin, areaMax))
+            ? `<div class="popup-filter-note">${escapeHtml(P.areaRangeLabel(areaMin, areaMax))} 거래만 표시</div>`
+            : '';
         const summary = buildDetailSummary(trade, permit);
         if (summary) sections.push(summary);
         const chips = buildAreaChips(trade);
@@ -1340,8 +1452,8 @@
         if (chart) sections.push(chart);
         const history = buildCombinedHistorySection(trade, permit);
         if (history) sections.push(history);
-        if (!sections.length) return `${note}<div class="detail-empty">이 기간에는 표시할 내역이 없습니다.</div>`;
-        return note + sections.join('');
+        if (!sections.length) return `${note}${areaNote}<div class="detail-empty">이 기간에는 표시할 내역이 없습니다.</div>`;
+        return note + areaNote + sections.join('');
     }
 
     function setDetailArea(value) {
@@ -1351,10 +1463,20 @@
         hideChartTip();
     }
 
+    // '비슷한 평형 묶기' 토글: 켜면 59㎡대·84㎡대처럼 묶고, 끄면 기존처럼 면적 구간별로
+    function toggleClusterMode() {
+        clusterAreasOn = !clusterAreasOn;
+        detailArea = null;
+        if (detailKey) {
+            $('detailBody').innerHTML = renderDetailBody(detailKey, tradeByKey[detailKey], permitByKey[detailKey]);
+        }
+        saveState();
+    }
+
     // 최근 실거래가 · 평당가 · 등락 · 기간 최고·최저 요약
     function buildDetailSummary(trade, permit) {
         if (trade) {
-            const history = P.filterHistoryByArea(trade.history, detailArea);
+            const history = historyForDetail(trade);
             const s = P.summarizeTrades(history);
             if (!s.latest) return '<div class="detail-summary"><div class="ds-empty">이 기간에는 실거래가 없습니다.</div></div>';
 
@@ -1409,21 +1531,36 @@
     // 전용면적(평형)별 필터 탭
     function buildAreaChips(trade) {
         if (!trade) return '';
-        const bands = P.summarizeTrades(trade.history).areaBands;
-        if (bands.length < 2) return '';
-        const chips = [{ band: null, label: '전체', count: trade.count }]
-            .concat(bands.map(b => ({ band: b.band, label: b.label, count: b.count })));
+        const chips = [{ value: null, label: '전체', count: trade.count }];
+        if (clusterAreasOn) {
+            // 비슷한 평형끼리 묶는다: 59.87/59.99/60㎡ → '59㎡대' 탭 하나
+            P.clusterAreaGroups(trade.history.map(h => P.recordArea(h))).forEach(group => {
+                chips.push({
+                    value: group.center,
+                    label: group.label,
+                    count: P.filterHistoryByAreaGroup(trade.history, group).length,
+                });
+            });
+        } else {
+            P.summarizeTrades(trade.history).areaBands.forEach(b => {
+                chips.push({ value: b.band, label: b.label, count: b.count });
+            });
+        }
+        if (chips.length < 2) return '';
         const html = chips.map(chip => {
-            const active = (chip.band == null && detailArea == null) || chip.band === detailArea;
-            const value = chip.band == null ? 'all' : chip.band;
+            const active = (chip.value == null && detailArea == null)
+                || (chip.value != null && detailArea != null && Math.abs(chip.value - detailArea) < 0.005);
+            const value = chip.value == null ? 'all' : String(chip.value);
             return `<button type="button" class="area-chip${active ? ' active' : ''}" data-area="${value}" aria-pressed="${active ? 'true' : 'false'}">`
                 + `${escapeHtml(chip.label)}<span>${chip.count}</span></button>`;
         }).join('');
-        return `<div class="detail-area-chips" role="group" aria-label="전용면적 필터">${html}</div>`;
+        const toggle = `<button type="button" class="area-cluster-toggle${clusterAreasOn ? ' on' : ''}" id="clusterToggle" aria-pressed="${clusterAreasOn ? 'true' : 'false'}" title="3㎡ 이내 면적을 하나의 평형대로 묶거나 풉니다">`
+            + `비슷한 평형 묶기 ${clusterAreasOn ? 'ON' : 'OFF'}</button>`;
+        return `<div class="detail-area-chips" role="group" aria-label="전용면적 필터">${toggle}${html}</div>`;
     }
 
     function buildCombinedHistorySection(trade, permit) {
-        const tradeHistory = trade ? P.filterHistoryByArea(trade.history, detailArea) : [];
+        const tradeHistory = historyForDetail(trade);
         const permitHistory = detailArea == null && permit ? permit.history : [];
         const rows = [
             ...tradeHistory.map(h => ({ type: 'trade', date: h.date, h })),
@@ -1477,7 +1614,27 @@
         });
         return Object.keys(groups)
             .sort((a, b) => parseFloat(a) - parseFloat(b))
-            .map(area => ({ area, points: groups[area].sort((a, b) => a.d - b.d) }));
+            .map(area => ({ area, label: P.formatArea(parseFloat(area)), points: groups[area].sort((a, b) => a.d - b.d) }));
+    }
+
+    // '비슷한 평형 묶기'가 켜졌을 때: 평형대 그룹 하나가 그래프 선 하나로 합쳐진다.
+    function clusterPointsByArea(history) {
+        const groups = P.clusterAreaGroups((history || []).map(h => P.recordArea(h)));
+        return groups
+            .map(group => ({
+                area: String(group.min),
+                label: group.label,
+                points: (history || [])
+                    .filter(h => {
+                        const a = P.recordArea(h);
+                        return a != null && group.areas.some(v => Math.abs(v - a) < 0.005);
+                    })
+                    .map(h => ({ d: P.parseDateString(h.date), price: P.dealAmountToUk(h.dealAmount), h }))
+                    .filter(p => p.d)
+                    .sort((a, b) => a.d - b.d),
+            }))
+            .filter(group => group.points.length)
+            .sort((a, b) => parseFloat(a.area) - parseFloat(b.area));
     }
 
     function buildTimeTicks(startDate, endDate) {
@@ -1511,7 +1668,7 @@
         const chartTop = CHART_PAD.top, chartBottom = CHART_H - CHART_PAD.bottom;
 
         const now = tradeLastUpdatedText ? tradeLastUpdated : permitLastUpdated;
-        const tradeHistory = trade ? P.filterHistoryByArea(trade.history, detailArea) : [];
+        const tradeHistory = historyForDetail(trade);
         const showPermit = !!permit && detailArea == null;
 
         let startDate;
@@ -1528,7 +1685,7 @@
         const span = Math.max(1, now.getTime() - startDate.getTime());
         const xScale = d => chartLeft + ((d.getTime() - startDate.getTime()) / span) * (chartRight - chartLeft);
 
-        const areaGroups = groupTradePointsByArea(tradeHistory);
+        const areaGroups = clusterAreasOn ? clusterPointsByArea(tradeHistory) : groupTradePointsByArea(tradeHistory);
         const allTradePoints = areaGroups.reduce((acc, g) => acc.concat(g.points), []);
 
         const permitByDay = {};
@@ -1598,8 +1755,7 @@
 
         const legendItems = [
             ...lineGroups.map(g => {
-                const areaValue = parseFloat(g.area);
-                const label = isFinite(areaValue) ? P.formatArea(areaValue) : g.area;
+                const label = g.label || (isFinite(parseFloat(g.area)) ? P.formatArea(parseFloat(g.area)) : g.area);
                 return `<span><i class="legend-dot" style="background:${g.color}"></i>${escapeHtml(label)}</span>`;
             }),
             showPermit && permitEntries.length ? '<span><i class="legend-dot legend-bar"></i>허가 건수</span>' : '',
@@ -1690,6 +1846,7 @@
             el.style.display = 'none';
             el.innerHTML = '';
             el.className = 'last-updated';
+            updateBottomStackHeight();
             return;
         }
 
@@ -1701,6 +1858,36 @@
         const failed = meta.failedDistricts || [];
         if (failed.length) el.title = failed.map(d => `${d.name || d.code}${d.reason ? ' (' + d.reason + ')' : ''}`).join(', ');
         else el.removeAttribute('title');
+    }
+
+    // 업데이트 배지는 항상 띄워 두지 않는다: 최초 로드·모드 전환에만 범례 위에 잠깐 보여주고
+    // 서서히 사라진다(범례는 상시 표시).
+    const BADGE_SHOW_MS = 4000;
+    let badgeHideTimer = null;
+    let badgeGoneTimer = null;
+
+    function showUpdateBadge(duration = BADGE_SHOW_MS) {
+        const el = $('last-updated');
+        if (!el || el.style.display === 'none') { updateBottomStackHeight(); return; }
+        if (badgeGoneTimer) { clearTimeout(badgeGoneTimer); badgeGoneTimer = null; }
+        if (badgeHideTimer) clearTimeout(badgeHideTimer);
+        el.classList.remove('fading');
+        el.classList.add('show');
+        updateBottomStackHeight();
+        badgeHideTimer = setTimeout(hideUpdateBadge, duration);
+    }
+
+    function hideUpdateBadge() {
+        if (badgeHideTimer) { clearTimeout(badgeHideTimer); badgeHideTimer = null; }
+        const el = $('last-updated');
+        if (!el) return;
+        el.classList.add('fading');
+        if (badgeGoneTimer) clearTimeout(badgeGoneTimer);
+        badgeGoneTimer = setTimeout(() => {
+            el.classList.remove('show', 'fading');
+            badgeGoneTimer = null;
+            updateBottomStackHeight();
+        }, 320);
     }
 
     function updateNoticeBanner() {
@@ -1760,6 +1947,7 @@
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify({
                 mode: currentMode, period: currentPeriod, priceMin, priceMax,
+                areaMin, areaMax, clusterAreasOn,
             }));
         } catch (err) { /* 저장 실패는 기능에 영향 없음 */ }
     }
@@ -1802,19 +1990,31 @@
         });
         $('priceReset').addEventListener('click', resetPriceFilter);
         document.querySelectorAll('.price-chip').forEach(chip => {
+            // 금액 패널과 면적 패널이 같은 .price-chip 클래스를 쓴다: 소속 패널로 구분한다.
+            const applyRange = chip.closest('#areaPanel') ? setAreaRange : setPriceRange;
             chip.addEventListener('click', () => {
                 const min = chip.dataset.min === '' ? null : parseFloat(chip.dataset.min);
                 const max = chip.dataset.max === '' ? null : parseFloat(chip.dataset.max);
-                setPriceRange(min, max);
+                applyRange(min, max);
             });
         });
-        ['priceMinInput', 'priceMaxInput'].forEach(id => {
+        ['priceMinInput', 'priceMaxInput', 'areaMinInput', 'areaMaxInput'].forEach(id => {
             const el = $(id);
             if (!el) return;
             el.addEventListener('keydown', e => {
-                if (e.key === 'Enter') { e.preventDefault(); $('priceApply').click(); }
+                if (e.key === 'Enter') { e.preventDefault(); $(id.startsWith('area') ? 'areaApply' : 'priceApply').click(); }
             });
         });
+
+        $('areaTrigger').addEventListener('click', openAreaPanel);
+        $('areaApply').addEventListener('click', () => {
+            const minEl = $('areaMinInput');
+            const maxEl = $('areaMaxInput');
+            const min = minEl && minEl.value.trim() !== '' ? parseFloat(minEl.value) : null;
+            const max = maxEl && maxEl.value.trim() !== '' ? parseFloat(maxEl.value) : null;
+            setAreaRange(min, max);
+        });
+        $('areaReset').addEventListener('click', resetAreaFilter);
 
         $('searchTrigger').addEventListener('click', openSearchUI);
         $('searchClose').addEventListener('click', closeSearchUI);
@@ -1831,6 +2031,8 @@
         detailBody.addEventListener('click', e => {
             const chip = e.target.closest('.area-chip');
             if (chip) { setDetailArea(chip.dataset.area); return; }
+            const cluster = e.target.closest('.area-cluster-toggle');
+            if (cluster) { toggleClusterMode(); return; }
             const point = e.target.closest('[data-chart-point]');
             if (point) { showChartTip(point); return; }
             hideChartTip();
@@ -1849,11 +2051,12 @@
             if (panelOpen('detailCard')) closeDetail();
             else if (panelOpen('rankingPanel')) toggleRankingPanel(false);
             else if (panelOpen('pricePanel')) closePricePanel();
+            else if (panelOpen('areaPanel')) closeAreaPanel();
             else if (searchUiOpen()) closeSearchUI();
         });
 
         // 지도 클릭/드래그 중에는 열린 패널을 닫아 시야를 가리지 않게 한다.
-        kakao.maps.event.addListener(map, 'dragstart', () => closePricePanel());
+        kakao.maps.event.addListener(map, 'dragstart', () => { closePricePanel(); closeAreaPanel(); });
         kakao.maps.event.addListener(map, 'click', closeMapPopovers);
         kakao.maps.event.addListener(map, 'idle', () => updateLayers());
 
@@ -1893,13 +2096,18 @@
         if (saved) {
             priceMin = typeof saved.priceMin === 'number' ? saved.priceMin : null;
             priceMax = typeof saved.priceMax === 'number' ? saved.priceMax : null;
+            areaMin = typeof saved.areaMin === 'number' ? saved.areaMin : null;
+            areaMax = typeof saved.areaMax === 'number' ? saved.areaMax : null;
+            clusterAreasOn = saved.clusterAreasOn !== false;   // 기본 ON
             updatePriceInputs();
+            updateAreaInputs();
         }
         const period = saved && ['90', '60', '30', '7'].includes(String(saved.period)) ? String(saved.period) : '60';
         const mode = saved && saved.mode === 'permit' ? 'permit' : 'trade';
 
         setPeriod(period);
         if (mode === 'permit') await setMode('permit', { silent: true });
+        showUpdateBadge();   // 최초 로드: 업데이트 배지를 범례 위에 잠깐 보여준다
         setLoading(false);
     }
 

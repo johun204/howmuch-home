@@ -1126,8 +1126,15 @@ def test_frontend_pin_is_info_rich_style3():
     assert 'theme.head' in pin and 'theme.body' in pin
     assert 'PIN_WIDTH' in pin and 'PIN_TIP_Y' in pin
     assert 'new kakao.maps.Size(PIN_WIDTH, PIN_HEIGHT)' in pin
-    # 클러스터 색도 새 팔레트
-    assert 'CLUSTER_THEME' in APP_JS
+    # 슬림 마커: 132×96은 지도를 많이 가려 84×58로 줄인다(면적 약 63% 축소)
+    assert 'const PIN_WIDTH = 84' in APP_JS
+    assert 'const PIN_HEIGHT = 58' in APP_JS
+    assert 'const PIN_TIP_Y = 48' in APP_JS
+    # 클러스터도 시안 3과 같은 카드형 팔레트(동그라미 제거)
+    assert 'CLUSTER_BODY_COLOR' in APP_JS
+    assert 'cl-gu' in APP_JS and 'cl-count' in APP_JS and 'cl-tail' in APP_JS
+    assert '.cluster-bubble .cl-gu' in STYLE_CSS
+    assert 'border-radius: 50%' not in _js_block('function decorateClusters(', 'function ensureClusterer(')
 
 
 def test_frontend_chart_fills_card_width():
@@ -1145,20 +1152,22 @@ def test_frontend_chart_fills_card_width():
 
 
 def test_frontend_panels_are_mutually_exclusive():
-    # 순위·검색·금액·상세는 한 번에 하나만 열린다(레이어 겹침 제거)
+    # 순위·검색·금액·면적·상세는 한 번에 하나만 열린다(레이어 겹침 제거)
     assert 'const PANEL_IDS' in APP_JS
     assert 'function closePanel(' in APP_JS
     assert 'function activatePanel(' in APP_JS
-    assert "const PANEL_IDS = { ranking: 'rankingPanel', search: 'searchResults', price: 'pricePanel', detail: 'detailCard' };" in APP_JS
-    for panel in ('ranking', 'search', 'price', 'detail'):
+    assert "const PANEL_IDS = { ranking: 'rankingPanel', search: 'searchResults', price: 'pricePanel', area: 'areaPanel', detail: 'detailCard' };" in APP_JS
+    for panel in ('ranking', 'search', 'price', 'area', 'detail'):
         assert f"activatePanel('{panel}')" in APP_JS
     assert "activatePanel('detail')" in _js_block('function openDetail(', 'function closeDetail(')
     assert "activatePanel('ranking')" in _js_block('function toggleRankingPanel(', 'function setRankSort(')
     assert "activatePanel('price')" in _js_block('function openPricePanel(', 'function closePricePanel(')
+    assert "activatePanel('area')" in _js_block('function openAreaPanel(', 'function closeAreaPanel(')
     assert "activatePanel('search')" in _js_block('function openSearchUI(', 'function activeRawData(')
-    # 지도 빈 곳 클릭 → 검색/금액 팝오버 정리
+    # 지도 빈 곳 클릭 → 검색/금액/면적 팝오버 정리
     assert 'function closeMapPopovers(' in APP_JS
     assert "addListener(map, 'click', closeMapPopovers)" in APP_JS
+    assert "closePanel('area')" in APP_JS
 
 
 def test_frontend_detail_has_summary_and_area_tabs():
@@ -1170,9 +1179,10 @@ def test_frontend_detail_has_summary_and_area_tabs():
     assert 'detail-area-chips' in chips
     assert 'function setDetailArea(' in APP_JS
     assert 'P.filterHistoryByArea(' in APP_JS
+    assert 'P.filterHistoryByAreaGroup(' in APP_JS
     assert '.area-chip.active' in STYLE_CSS
     # 탭을 누르면 차트와 내역이 같이 다시 그려진다
-    assert 'P.filterHistoryByArea(trade.history, detailArea)' in APP_JS
+    assert 'historyForDetail(trade)' in APP_JS
 
 
 def test_frontend_ranking_has_sort_and_prices():
@@ -1199,7 +1209,7 @@ def test_frontend_brand_icons_and_theme():
     assert 'href="./images/icon-180.png"' in INDEX_HTML
     assert 'content="#0f172a"' in INDEX_HTML
     assert 'images/icon-32.png' in SW_JS
-    assert 'howmuch-home-v4' in SW_JS
+    assert 'howmuch-home-v5' in SW_JS
     assert (Path(__file__).parent / 'generate_icons.py').exists()
     assert (Path(__file__).parent / 'images' / 'logo-source.png').exists()
 
@@ -1346,6 +1356,83 @@ def test_frontend_search_covers_gu_dong_and_complex_with_badges():
     # 검색으로 이동할 때도 단일 패널 규칙을 지킨다
     assert 'closeSearchUI()' in move
     assert 'activatePanel' in _js_block('function openSearchUI(', 'function activeRawData(')
+
+
+def test_frontend_area_cluster_toggle_and_grouped_chart():
+    assert 'function clusterAreaGroups(' in PURE_JS
+    assert 'function filterHistoryByAreaGroup(' in PURE_JS
+    assert 'function historyForDetail(' in APP_JS
+    assert 'function toggleClusterMode(' in APP_JS
+    assert 'clusterAreasOn' in APP_JS
+    assert '비슷한 평형 묶기' in APP_JS
+    assert '.area-cluster-toggle' in STYLE_CSS
+    # 켜면 평형대 그룹이 그래프 선 하나로 합쳐진다
+    assert 'function clusterPointsByArea(' in APP_JS
+    assert 'clusterAreasOn ? clusterPointsByArea(tradeHistory) : groupTradePointsByArea(tradeHistory)' in APP_JS
+    assert 'clusterAreasOn' in APP_JS.split('function saveState(')[1].split('}')[0]
+    assert 'clusterAreasOn' in _js_block('const saved = loadSavedState(', 'const period = saved')
+
+
+def test_frontend_area_filter_ui_and_pipeline():
+    # 상단 면적 필터: 버튼·팝오버·프리셋·직접 입력
+    assert 'id="areaTrigger"' in INDEX_HTML
+    assert 'id="areaPanel"' in INDEX_HTML
+    assert 'id="areaApply"' in INDEX_HTML and 'id="areaReset"' in INDEX_HTML
+    for preset in ('~60㎡', '60~85㎡', '85~115㎡', '115㎡~'):
+        assert preset in INDEX_HTML
+    assert 'function openAreaPanel(' in APP_JS
+    assert 'function setAreaRange(' in APP_JS
+    assert 'function updateAreaTrigger(' in APP_JS
+    assert 'function resetAreaFilter(' in APP_JS
+    # 집계 파이프라인에 면적 필터가 들어간다
+    agg = _js_block('function recomputeAggregates(', 'function panelOpen(')
+    assert 'P.filterByArea(' in agg
+    assert 'function areaFilterActive(' in PURE_JS and 'function filterByArea(' in PURE_JS
+    # 허가 모드에서는 면적 정보가 없다고 안내한다
+    mode = _js_block('async function setMode(', '// -------------------- 금액 필터')
+    assert '면적 정보가 없어 면적 필터를 적용하지 않습니다' in mode
+    # 검색 안내 토스트에 면적 조건과 초기화 액션이 들어간다
+    move = _js_block('function moveToPoint(', '// -------------------- 순위')
+    assert '면적 필터 초기화' in move
+    assert 'P.areaRangeLabel(areaMin, areaMax)' in move
+    # 저장·복원
+    assert 'areaMin, areaMax' in _js_block('function saveState(', 'function loadSavedState(')
+    assert "areaMin = typeof saved.areaMin === 'number'" in APP_JS
+    # 팝오버 닫기 규칙
+    assert "addListener(map, 'dragstart', () => { closePricePanel(); closeAreaPanel(); })" in APP_JS
+    assert "panelOpen('areaPanel')) closeAreaPanel()" in APP_JS
+    assert 'not-applicable' in _js_block('function updateAreaTrigger(', 'function openAreaPanel(')
+
+
+def test_frontend_polygon_click_zooms_in_never_out():
+    zoom = _js_block('function zoomToFeature(', '// 카카오 레벨은 작을수록 확대다')
+    # 구역 전체 setBounds는 넓은 시(화성·남양주·용인)에서 줌아웃되므로 제거한다.
+    assert 'setBounds' not in zoom
+    # 클릭 지점 앵커로 2단계 줌인, 절대 줌아웃 금지
+    assert 'Math.min(level, Math.max(2, level - 2))' in zoom
+    assert "{ anchor: target, animate: true }" in zoom
+    # 폴리곤 클릭은 mouseEvent.latLng를 넘긴다
+    assert "addListener(polygon, 'click', (mouseEvent)" in APP_JS
+    assert 'mouseEvent.latLng' in APP_JS
+
+
+def test_frontend_update_badge_is_temporary_legend_persistent():
+    assert 'function showUpdateBadge(' in APP_JS
+    assert 'function hideUpdateBadge(' in APP_JS
+    assert 'BADGE_SHOW_MS' in APP_JS
+    # 최초 로드와 모드 전환에만 띄운다
+    boot = _js_block('async function boot(', 'function registerServiceWorker(')
+    assert 'showUpdateBadge()' in boot
+    mode = _js_block('async function setMode(', '// -------------------- 금액 필터')
+    assert 'showUpdateBadge()' in mode
+    # 기간 필터 변경에는 띄우지 않는다
+    period = _js_block('function setPeriod(', 'async function setMode(')
+    assert 'showUpdateBadge' not in period
+    # 범례는 상시 표시다(hidden을 다시 true로 만들지 않는다)
+    legend = _js_block('function renderChoroLegend(', 'function updateBottomStackHeight(')
+    assert 'el.hidden = false' in legend
+    assert 'el.hidden = true' not in legend
+    assert '.last-updated.show' in STYLE_CSS and '.last-updated.fading' in STYLE_CSS
 
 
 if __name__ == "__main__":
