@@ -27,7 +27,8 @@ const DONG_COUNT_MIN_ZOOM = 14;
 // 팝업이 상단 고정 바(모드 토글 + 기간 필터)에 가려져 닫기(×)를 누를 수 없던 문제를 막기 위한
 // 상단 여백. 고정 바 높이는 화면마다 달라서 popupTopPadding()에서 실제 위치로 계산한다.
 const POPUP_TOP_GAP = 8;
-const TOAST_DURATION_MS = 6000;
+// 안내 토스트는 문장을 읽고 버튼을 누를 시간이 필요해서 10초 두고, 마우스를 올리면 사라지지 않는다.
+const TOAST_DURATION_MS = 10000;
 // 기본 화면(줌 11)보다 더 축소하면 라벨이 겹치기 시작하므로 단계적으로 정보를 줄인다:
 // 건수부터 숨기고, 더 축소하면 이름도 숨겨서 색상만 남긴다.
 const SIGUNGU_COUNT_MIN_ZOOM = 10;
@@ -1180,6 +1181,13 @@ function showToast({ message, actionLabel, onAction, actions, duration = TOAST_D
         el = document.createElement('div');
         el.id = 'toast';
         el.className = 'toast';
+        // 읽는 동안이나 버튼을 누라는데 사라지지 않게 한다.
+        el.addEventListener('mouseenter', () => {
+            if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+        });
+        el.addEventListener('mouseleave', () => {
+            if (!toastTimer && el.classList.contains('show')) toastTimer = setTimeout(hideToast, 2500);
+        });
         document.body.appendChild(el);
     }
     el.innerHTML = '';
