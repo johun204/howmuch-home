@@ -1193,9 +1193,12 @@ def test_frontend_panels_are_mutually_exclusive():
     assert 'function closePanel(' in APP_JS
     assert 'function activatePanel(' in APP_JS
     assert "const PANEL_IDS = { ranking: 'rankingPanel', search: 'searchResults', price: 'pricePanel', area: 'areaPanel', detail: 'detailCard' };" in APP_JS
-    for panel in ('ranking', 'search', 'price', 'area', 'detail'):
+    for panel in ('ranking', 'search', 'price', 'area'):
         assert f"activatePanel('{panel}')" in APP_JS
-    assert "activatePanel('detail')" in _js_block('function openDetail(', 'function closeDetail(')
+    # 상세는 랭킹에서 열 때 랭킹 패널을 남기는 옵션을 함께 넘긴다
+    assert "activatePanel('detail', { keepRanking: fromRanking })" in APP_JS
+    # 랭킹에서 연 상세는 랭킹 패널을 남긴다(아래 회귀 테스트) — 기본값은 기존처럼 닫는다
+    assert "activatePanel('detail', { keepRanking: fromRanking })" in _js_block('function openDetail(', 'function closeDetail(')
     assert "activatePanel('ranking')" in _js_block('function toggleRankingPanel(', 'function setRankSort(')
     assert "activatePanel('price')" in _js_block('function openPricePanel(', 'function closePricePanel(')
     assert "activatePanel('area')" in _js_block('function openAreaPanel(', 'function closeAreaPanel(')
@@ -1204,6 +1207,36 @@ def test_frontend_panels_are_mutually_exclusive():
     assert 'function closeMapPopovers(' in APP_JS
     assert "addListener(map, 'click', closeMapPopovers)" in APP_JS
     assert "closePanel('area')" in APP_JS
+
+
+def test_frontend_ranking_stays_open_when_detail_opened_from_ranking():
+    # 랭킹 목록에서 단지 행을 눌러 상세를 연 뒤 ×로 상세만 닫으면
+    # 보던 탭·구·정렬 기준·스크롤 위치가 그대로 남아야 한다.
+    row = _js_block('function buildPointRankRow(', 'function buildDistrictRankRow(')
+    assert 'toggleRankingPanel(false)' not in row          # 행 클릭이 랭킹을 닫던 동작 제거
+    assert 'openDetail(key, { fromRanking: true })' in row
+    activate = _js_block('function activatePanel(', 'function closeMapPopovers(')
+    assert "keepRanking && other === 'ranking'" in activate   # 랭킹은 건드리지 않는다
+    detail = _js_block('function openDetail(', 'function closeDetail(')
+    assert 'function openDetail(key, { fromRanking = false } = {})' in APP_JS
+    assert "activatePanel('detail', { keepRanking: fromRanking })" in detail
+    # 지도 마커·검색 결과에서 열 때는 fromRanking을 주지 않아 기존처럼 랭킹을 닫는다
+    assert 'addListener(marker, \'click\', () => openDetail(key))' in APP_JS
+    # 랭킹 패널을 다시 열 때처럼 scrollTop을 0으로 되돌리는 코드가 상세 흐름에 없다
+    assert 'scrollTop = 0' not in detail
+
+
+def test_frontend_ranking_open_state_survives_detail_close():
+    # 상세 카드가 랭킹 패널보다 위(z 1200 > 1100)에 떠서 닫기 버튼이 가려지지 않는다
+    assert '--z-popover: 1100' in STYLE_CSS
+    assert '--z-detail: 1200' in STYLE_CSS
+    ranking = (STYLE_CSS.split('.ranking-panel {')[1].split('}')[0])
+    assert 'var(--z-popover)' in ranking
+    detail = (STYLE_CSS.split('.detail-card {')[1].split('}')[0])
+    assert 'var(--z-detail)' in detail
+    # Escape는 상세 → 랭킹 순서로 닫는다(둘 다 열려 있어도 랭킹이 남는다)
+    assert "if (panelOpen('detailCard')) closeDetail();" in APP_JS
+    assert "else if (panelOpen('rankingPanel')) toggleRankingPanel(false);" in APP_JS
 
 
 def test_frontend_detail_has_summary_and_area_tabs():
@@ -1257,7 +1290,7 @@ def test_frontend_brand_icons_and_theme():
     assert 'href="./images/icon-180.png"' in INDEX_HTML
     assert 'content="#0f172a"' in INDEX_HTML
     assert 'images/icon-32.png' in SW_JS
-    assert 'howmuch-home-v13' in SW_JS
+    assert 'howmuch-home-v14' in SW_JS
     assert (Path(__file__).parent / 'generate_icons.py').exists()
     assert (Path(__file__).parent / 'images' / 'logo-source.png').exists()
 
@@ -1397,7 +1430,7 @@ def test_frontend_trade_view_toggle_volume_and_change_rate():
     assert 'function applyViewUi(' in APP_JS
     # 허가 모드에서는 등락률 버튼을 숨기고(비활성) 거래량만 남긴다
     assert 'toggle.hidden = !trade' in APP_JS
-    # 등락률 산식(롤링 30일 동일 평형대 매칭 + 가중평균 + ±25% 이상치 캡)
+    # 등락률 산식(롤링 30일 동일 평형대 매칭 + 가중평균 + ±15% 이상치 캡 + 소표본 베이지안 수축)
     for name in ('function changeWindows(', 'function changePairsForHistory(',
                  'function calcComplexChangePct(', 'function calcRegionChangePct(',
                  'function computeChangeIndex(', 'function changeLegend(',

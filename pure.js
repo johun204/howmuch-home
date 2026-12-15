@@ -1004,7 +1004,12 @@
     // 비교 기간: 기준일(데이터 최신 거래일)을 끝으로 하는 최근 30일 vs 그 직전 30일.
     // 한 달(달력) 기준은 월말·월초 거래가 몰리는 성질 때문에 흔들려서, 항상 30일 창을 쓴다.
     const CHANGE_WINDOW_DAYS = 30;
-    const REGION_CHANGE_CAP = 25;   // 구/동 집계에서 단일 (단지+평형대) 쌍의 이상치 캡(±25%)
+    const REGION_CHANGE_CAP = 15;   // 구/동 집계에서 단일 (단지+평형대) 쌍의 이상치 캡(±15%)
+    // 소표본 등락률이 과장되지 않도록 0%(보합) 쪽으로 당기는 베이지안 수축 상수.
+    //   표시값 = 가중평균 × W / (W + k)     (W = 유효 쌍들의 min(최근건수, 직전건수) 합)
+    //   표본이 적으면 0에 가깝게, 쌓이면 원래 가중평균으로 수렴한다.
+    const REGION_SHRINK_K = 10;     // 구/동: W=4 → 4/14 ≈ 0.29배
+    const COMPLEX_SHRINK_K = 3;     // 단지: W=1(1건짜리 쌍) → 1/4 = 0.25배
 
     // 달력 날짜를 '일 수'로 바꿔 비교한다(시간·타임존 오차 없이 날짜만).
     function dayNumber(date) {
@@ -1076,7 +1081,8 @@
 
     // 가중평균: min(최근 건수, 직전 건수) 가중. 비교할 쌍이 없으면 0(보합).
     // cap을 주면 쌍별 이상치를 ±cap%로 자른 뒤 합산한다(구/동 집계).
-    function weightedChangePct(pairs, cap) {
+    // 반환: { pct: 자른 뒤 가중평균, weight: 유효 가중치 합(W) }
+    function weightedChangeStats(pairs, cap) {
         let sum = 0;
         let weights = 0;
         (pairs || []).forEach(pair => {
@@ -1088,27 +1094,56 @@
             sum += pct * weight;
             weights += weight;
         });
-        return weights > 0 ? sum / weights : 0;
+        return { pct: weights > 0 ? sum / weights : 0, weight: weights };
+    }
+
+    function weightedChangePct(pairs, cap) {
+        return weightedChangeStats(pairs, cap).pct;
+    }
+
+    /**
+     * 베이지안 수축: 표본(가중치 W)이 적을수록 0% 쪽으로 당긴다. pct × W / (W + k).
+     * k=0이면 수축 없음(기존 가중평균). W가 없으면 0.
+     */
+    function shrinkChangePct(pct, weight, k) {
+        const value = Number(pct);
+        const w = Number(weight) || 0;
+        if (!isFinite(value) || !(w > 0)) return 0;
+        const kk = Number(k) || 0;
+        return kk > 0 ? value * (w / (w + kk)) : value;
+    }
+
+    // 단지 등락률: 캡 없이 가중평균한 뒤 표본 수축(1건짜리 쌍이 +90%처럼 보이지 않게).
+    function complexChangePct(pairs, cap) {
+        const stats = weightedChangeStats(pairs, cap);
+        return shrinkChangePct(stats.pct, stats.weight, COMPLEX_SHRINK_K);
+    }
+
+    // 구/동 등락률: 쌍별 ±REGION_CHANGE_CAP 캡 → 가중평균 → 표본 수축.
+    function regionChangePct(pairs, cap) {
+        const stats = weightedChangeStats(pairs, cap == null ? REGION_CHANGE_CAP : cap);
+        return shrinkChangePct(stats.pct, stats.weight, REGION_SHRINK_K);
     }
 
     /** 단지별 등락률(%): 겹치는 평형대가 없으면 0. */
     function calcComplexChangePct(history, referenceDate, cap) {
-        return weightedChangePct(changePairsForHistory(history, referenceDate), cap);
+        return complexChangePct(changePairsForHistory(history, referenceDate), cap);
     }
 
-    /** 구/동 등락률(%): 모든 (단지+평형대) 쌍을 ±25% 캡 후 가중평균. 쌍이 없으면 0. */
+    /** 구/동 등락률(%): (단지+평형대) 쌍을 ±15% 캡 후 가중평균하고 표본 수축한다. 쌍이 없으면 0. */
     function calcRegionChangePct(points, referenceDate, cap) {
         const pairs = [];
         (points || []).forEach(point => {
             changePairsForHistory(point && point.history, referenceDate).forEach(pair => pairs.push(pair));
         });
-        return weightedChangePct(pairs, cap == null ? REGION_CHANGE_CAP : cap);
+        return regionChangePct(pairs, cap);
     }
 
     /**
      * 지도 전체의 등락률 색인: 단지(좌표키)·구·동별 등락률.
-     * 단지 값은 캡 없이, 구/동 값은 ±25% 캡을 적용한 가중평균이다.
-     * 비교 촍이 없는 단지는 null로 남긴다(표시는 '-', 가격변동률순 정렬은 맨 뒤).
+     * 단지 값은 캡 없이, 구/동 값은 ±15% 캡을 적용한 가중평균이고,
+     * 둘 다 표본 수축(단지 W/(W+3), 구·동 W/(W+10))으로 소표본 과장을 눌렀다.
+     * 비교 쌍이 없는 단지는 null로 남긴다(표시는 '-', 가격변동률순 정렬은 맨 뒤).
      * nameByCode: 법정동코드 → 구 이름(없으면 '기타').
      */
     function computeChangeIndex(aggregated, referenceDate, nameByCode) {
@@ -1118,7 +1153,7 @@
         (aggregated || []).forEach(point => {
             if (!point || !point.lat || !point.lng) return;
             const pairs = changePairsForHistory(point.history, referenceDate);
-            complex[keyOf(point.lat, point.lng)] = pairs.length ? weightedChangePct(pairs, null) : null;
+            complex[keyOf(point.lat, point.lng)] = pairs.length ? complexChangePct(pairs) : null;
             if (!pairs.length) return;
             const guName = nameByCode ? nameByCode[point.sggCd] : null;
             if (guName) (guBuckets[guName] = guBuckets[guName] || []).push(...pairs);
@@ -1133,7 +1168,7 @@
         const toPct = buckets => {
             const out = {};
             Object.keys(buckets).forEach(key => {
-                out[key] = weightedChangePct(buckets[key], REGION_CHANGE_CAP);
+                out[key] = regionChangePct(buckets[key]);
             });
             return out;
         };
@@ -1256,8 +1291,10 @@
         CHOSUNG_LIST, toChosung, isChosungOnly, keywordScore, searchScore, searchItems,
         buildDisplayName, aggregateData, computeStatsBy, sigunguStats, dongStats,
         computeBreaks, computeHeatBreaks, choroColorScale, choroLegend, HEAT_RAMP, HEAT_ZERO_COLOR,
-        CHANGE_WINDOW_DAYS, REGION_CHANGE_CAP, dayNumber, changeWindows, changePairsForHistory,
-        weightedChangePct, calcComplexChangePct, calcRegionChangePct, computeChangeIndex,
+        CHANGE_WINDOW_DAYS, REGION_CHANGE_CAP, REGION_SHRINK_K, COMPLEX_SHRINK_K,
+        dayNumber, changeWindows, changePairsForHistory,
+        weightedChangePct, weightedChangeStats, shrinkChangePct, complexChangePct, regionChangePct,
+        calcComplexChangePct, calcRegionChangePct, computeChangeIndex,
         formatChangePct, changeValue, changeDirection, CHANGE_RAMP, changeColorScale, changeLegend,
         CHANGE_PIN_COLOR, changePinColor,
         pinTier, clusterTier, buildLastUpdatedStatus,

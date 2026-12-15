@@ -981,10 +981,16 @@
         }
     }
 
-    /** 지금 열 패널 하나만 남기고 나머지를 모두 닫는다. */
-    function activatePanel(name) {
+    /**
+     * 지금 열 패널 하나만 남기고 나머지를 모두 닫는다.
+     * keepRanking이면 랭킹 패널은 열린 채로 둔다 — 랭킹 목록에서 상세를 열 때
+     * (상세 카드는 z 1200으로 랭킹 위에 얹힌다) ×로 상세만 닫으면 보던 순위가 그대로 남는다.
+     */
+    function activatePanel(name, { keepRanking = false } = {}) {
         Object.keys(PANEL_IDS).forEach(other => {
-            if (other !== name) closePanel(other);
+            if (other === name) return;
+            if (keepRanking && other === 'ranking') return;
+            closePanel(other);
         });
     }
 
@@ -1561,11 +1567,11 @@
         const li = document.createElement('li');
         li.className = 'rank-item';
         li.addEventListener('click', () => {
-            toggleRankingPanel(false);
+            // 랭킹 패널은 닫지 않는다: 상세 카드를 닫으면 보던 순위·스크롤로 그대로 돌아온다.
             const key = P.keyOf(item.lat, item.lng);
             map.setLevel(MARKER_MAX_LEVEL);
             map.panTo(latlng(item));
-            openDetail(key);
+            openDetail(key, { fromRanking: true });
         });
         li.innerHTML = `
             <span class="rank-num ${top3 && index < 3 ? 'top3' : ''}">${index + 1}</span>
@@ -1762,14 +1768,17 @@
         return P.formatBand(detailArea);
     }
 
-    function openDetail(key) {
+    // fromRanking: 랭킹 목록의 단지 행에서 연 경우. 이때는 랭킹 패널을 닫지 않고
+    // 상세 카드(z 1200)만 위에 얹는다 → ×로 상세를 닫으면 보던 탭·구·정렬·스크롤 그대로.
+    // 지도 마커 클릭·검색 결과에서 열 때는 기존과 같이 랭킹 패널을 닫는다.
+    function openDetail(key, { fromRanking = false } = {}) {
         const trade = tradeByKey[key];
         const permit = permitByKey[key];
         const source = trade || permit;
         if (!source) return;
         if (detailKey !== key) detailArea = null;
         detailKey = key;
-        activatePanel('detail');
+        activatePanel('detail', { keepRanking: fromRanking });
 
         $('detailTitle').textContent = P.buildDisplayName(source);
         $('detailAddr').textContent = source.address || '';

@@ -598,8 +598,8 @@ test('calcComplexChangePct는 겹치는 평형대만 짝짓고 min(건수) 가�
     const big = pairs.find(p => p.recentAvg === 12.6);
     assert.strictEqual(big.weight, 1);
     assert.ok(Math.abs(big.pct - 5) < 1e-9);
-    // (10×2 + 5×1) / 3
-    assert.ok(Math.abs(P.calcComplexChangePct(history, ref) - 25 / 3) < 1e-9);
+    // 가중평균 (10×2 + 5×1) / 3 = 8.33 → 표본 수축 W/(W+3), W=3 → ×3/6
+    assert.ok(Math.abs(P.calcComplexChangePct(history, ref) - (25 / 3) * (3 / 6)) < 1e-9);
 });
 
 test('calcComplexChangePct는 두 창에 겹치는 평형대가 없으면 0을 돌려준다', () => {
@@ -626,7 +626,7 @@ test('calcComplexChangePct는 두 창에 겹치는 평형대가 없으면 0을 �
     assert.strictEqual(P.calcComplexChangePct([{ date: '20261120' }], ref), 0);
 });
 
-test('calcRegionChangePct는 (단지+평형대) 쌍을 ±25%로 캡한 뒤 가중평균한다', () => {
+test('calcRegionChangePct는 (단지+평형대) 쌍을 ±15%로 캡하고 소표본을 수축한다', () => {
     const ref = new Date(2026, 11, 11);
     // 단지 1: 5억 → 10억 (+100%, 캡 적용 전) / 단지 2: +5%
     const pointA = {
@@ -641,13 +641,68 @@ test('calcRegionChangePct는 (단지+평형대) 쌍을 ±25%로 캡한 뒤 가�
             { date: '20261121', excluUseAr: '84.9', dealAmount: '105,000' },
         ],
     };
-    // 캡을 주지 않으면 +100%가 그대로 영향한다
+    // 캡을 주지 않으면 +100%가 그대로 영향한다: (100+5)/2 = 52.5 → W=2 수축 ×2/12
     const uncapped = P.calcRegionChangePct([pointA, pointB], ref, 1000);
-    assert.ok(Math.abs(uncapped - 52.5) < 1e-9, `uncapped=${uncapped}`);
-    // 기본 캡(±25%): (25×1 + 5×1) / 2 = 15
-    assert.ok(Math.abs(P.calcRegionChangePct([pointA, pointB], ref) - 15) < 1e-9);
-    assert.strictEqual(P.calcRegionChangePct([pointA], ref), P.REGION_CHANGE_CAP);
+    assert.ok(Math.abs(uncapped - 52.5 * (2 / 12)) < 1e-9, `uncapped=${uncapped}`);
+    // 기본 캡(±15%): (15×1 + 5×1) / 2 = 10 → W=2 수축 ×2/14... (=10×2/12)
+    assert.ok(Math.abs(P.calcRegionChangePct([pointA, pointB], ref) - 10 * (2 / 12)) < 1e-9);
+    // 단일 쌍(W=1)은 캡값 15%를 그대로 보이지 않고 ×1/11로 눌린다
+    assert.ok(Math.abs(P.calcRegionChangePct([pointA], ref) - P.REGION_CHANGE_CAP / 11) < 1e-9);
     assert.strictEqual(P.calcRegionChangePct([], ref), 0);
+});
+
+test('shrinkChangePct는 W/(W+k)로 소표본 등락률을 0% 쪽으로 당긴다', () => {
+    // 단지(k=3): 1건짜리 쌍은 1/4, 3건은 1/2
+    assert.ok(Math.abs(P.shrinkChangePct(10, 1, 3) - 2.5) < 1e-9);
+    assert.ok(Math.abs(P.shrinkChangePct(10, 3, 3) - 5) < 1e-9);
+    assert.ok(Math.abs(P.shrinkChangePct(10, 97, 3) - 9.7) < 1e-9);   // 표본이 쌓이면 원값에 수렴
+    // 구/동(k=10): W=4 → 4/14
+    assert.ok(Math.abs(P.shrinkChangePct(11.2, 4, P.REGION_SHRINK_K) - 3.2) < 1e-9);
+    // 수축 없음/표본 없음
+    assert.strictEqual(P.shrinkChangePct(10, 5, 0), 10);
+    assert.strictEqual(P.shrinkChangePct(10, 0, 3), 0);
+    assert.strictEqual(P.shrinkChangePct(NaN, 5, 3), 0);
+    assert.strictEqual(P.COMPLEX_SHRINK_K, 3);
+    assert.strictEqual(P.REGION_SHRINK_K, 10);
+});
+
+test('calcComplexChangePct는 1건짜리 소표본의 +91.8%를 수축해 보여준다', () => {
+    const ref = new Date(2026, 11, 11);
+    // 직전 1건 1억 → 최근 1건 1.918억 = +91.8% (한 건씩이라 그대로 보이면 과장)
+    const history = [
+        { date: '20261020', excluUseAr: '84.9', dealAmount: '100,000' },
+        { date: '20261120', excluUseAr: '84.9', dealAmount: '191,800' },
+    ];
+    const pairs = P.changePairsForHistory(history, ref);
+    assert.strictEqual(pairs.length, 1);
+    assert.ok(Math.abs(pairs[0].pct - 91.8) < 1e-9);
+    assert.strictEqual(pairs[0].weight, 1);
+    // W=1 → ×1/4 = 22.95% (91.8%가 아니라)
+    assert.ok(Math.abs(P.calcComplexChangePct(history, ref) - 91.8 * (1 / 4)) < 1e-9);
+    const index = P.computeChangeIndex([{ lat: 37.5, lng: 127, sggCd: '11440', history }], ref, { 11440: '테스트구' });
+    assert.ok(Math.abs(index.complex[P.keyOf(37.5, 127)] - 91.8 * (1 / 4)) < 1e-9);
+    // 구는 쌍을 ±15%로 캡하고 W=1로 수축: 15 × 1/11
+    assert.ok(Math.abs(index.gu['테스트구'] - P.REGION_CHANGE_CAP / 11) < 1e-9);
+});
+
+test('구 등락률은 W=4(광진구 규모)에서 +11.2%가 +3.2%로 안정된다', () => {
+    const ref = new Date(2026, 11, 11);
+    const point = (recent) => ({
+        history: [
+            { date: '20261020', excluUseAr: '84.9', dealAmount: '100,000' },
+            { date: '20261120', excluUseAr: '84.9', dealAmount: recent },
+        ],
+    });
+    // 쌍 4개 × 가중치 1 → W=4, 가중평균 (15+14+10+5.8)/4 = 11.2%
+    const points = [point('115,000'), point('114,000'), point('110,000'), point('105,800')];
+    const raw = P.weightedChangePct(
+        [15, 14, 10, 5.8].map(pct => ({ pct, recentCount: 1, prevCount: 1 })), P.REGION_CHANGE_CAP);
+    assert.ok(Math.abs(raw - 11.2) < 1e-9);
+    const shrunk = P.calcRegionChangePct(points, ref);
+    assert.ok(Math.abs(shrunk - 11.2 * (4 / 14)) < 1e-9, `shrunk=${shrunk}`);
+    assert.ok(shrunk > 2 && shrunk < 3.5, '광진구 규모는 +2~3%대로 안정');
+    // 표본이 쌓인 구(W=200)는 수축해도 원값 가까이 남는다: 4 × 200/210
+    assert.ok(Math.abs(P.regionChangePct([{ pct: 4, recentCount: 200, prevCount: 200 }]) - 4 * (200 / 210)) < 1e-9);
 });
 
 test('computeChangeIndex는 단지·구·동 등락률을 한 번에 색인한다', () => {
@@ -666,10 +721,11 @@ test('computeChangeIndex는 단지·구·동 등락률을 한 번에 색인한�
     ];
     const index = P.computeChangeIndex(data, ref, { 11440: '마포구', 41111: '수원시' });
     const key = P.keyOf(37.55, 126.92);
-    assert.ok(Math.abs(index.complex[key] - 10) < 1e-9);
+    // 단지: 가중평균 10% → W=1 수축 ×1/4
+    assert.ok(Math.abs(index.complex[key] - 10 * (1 / 4)) < 1e-9);
     assert.strictEqual(Object.keys(index.complex).length, 3);
-    assert.ok(Math.abs(index.gu['마포구']) < 1e-9);   // (+10 -10)/2
-    assert.ok(Math.abs(index.gu['수원시'] - 5) < 1e-9);
+    assert.ok(Math.abs(index.gu['마포구']) < 1e-9);   // (+10 -10)/2 = 0 → 수축해도 0
+    assert.ok(Math.abs(index.gu['수원시'] - 5 * (1 / 11)) < 1e-9);
     assert.ok(Math.abs(index.dong['마포구 아현동']) < 1e-9);
     assert.strictEqual(index.dong['경기도 수원시 팔달구 3'], undefined);   // 서울 동만 만든다
     // 비교 쌍이 없는 단지는 null로 남는다('-' 표시·가격변동률순 맨 뒤)
