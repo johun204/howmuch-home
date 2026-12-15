@@ -387,8 +387,9 @@
         const level = map.getLevel();
         const target = latLng || new kakao.maps.LatLng(feature.centroid[0], feature.centroid[1]);
         // 현재 레벨보다 2단계 확대(레벨 2 이하에서는 더 이상 확대하지 않는다), 절대 줌아웃 금지.
+        // 확대인지 헷갈리지 않게 220ms의 빠른 애니메이션으로 줌인한다.
         const targetLevel = Math.min(level, Math.max(2, level - 2));
-        map.setLevel(targetLevel, { anchor: target, animate: true });
+        map.setLevel(targetLevel, { anchor: target, animate: { duration: 220 } });
     }
 
     // 카카오 레벨은 작을수록 확대다. 멀리서(레벨 큼)는 색을 진하게, 확대할수록 옅게 해서
@@ -1101,12 +1102,15 @@
                 new kakao.maps.LatLng(b.minLat, b.minLng),
                 new kakao.maps.LatLng(b.maxLat, b.maxLng)));
             // 구 전체를 담으면 레벨이 멀어져 동 경계가 사라진다: 동 경계가 보이는 레벨까지만 준다.
-            if (map.getLevel() > DONG_MAX_LEVEL) map.setLevel(DONG_MAX_LEVEL);
-            map.panTo(new kakao.maps.LatLng(feature.centroid[0], feature.centroid[1]));
+            if (map.getLevel() > DONG_MAX_LEVEL) {
+                map.setLevel(DONG_MAX_LEVEL, { animate: { duration: 220 } });
+            }
+            map.panTo(new kakao.maps.LatLng(feature.centroid[0], feature.centroid[1]), { animate: true });
         } else {
             const point = new kakao.maps.LatLng(feature.centroid[0], feature.centroid[1]);
-            map.setLevel(MARKER_MAX_LEVEL, { anchor: point });
-            map.panTo(point);
+            // 검색 이동도 같은 느낌: 클릭 지점 앵커로 220ms 줌인 후 중심으로 정렬
+            map.setLevel(MARKER_MAX_LEVEL, { anchor: point, animate: { duration: 220 } });
+            map.panTo(point, { animate: true });
         }
         updateLayers();
     }

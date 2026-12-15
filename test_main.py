@@ -1137,6 +1137,23 @@ def test_frontend_pin_is_info_rich_style3():
     assert 'border-radius: 50%' not in _js_block('function decorateClusters(', 'function ensureClusterer(')
 
 
+def test_frontend_popup_layers_above_legend_and_sort_buttons_fit():
+    # 좌하단 범례·업데이트 배지(z 900)보다 팝업 레이어가 위에 있어야 한다
+    assert 'z-index: 900' in STYLE_CSS
+    ranking = (STYLE_CSS.split('.ranking-panel {')[1].split('}')[0])
+    assert 'var(--z-popover)' in ranking
+    search_price = (STYLE_CSS.split('.search-results {')[1].split('}')[0])
+    assert 'var(--z-popover)' in search_price
+    detail = (STYLE_CSS.split('.detail-card {')[1].split('}')[0])
+    assert 'var(--z-detail)' in detail
+    # 랭킹 정렬 칩: 균등 분배 + nowrap으로 모바일 390px에서도 글자가 안으로
+    sort_css = STYLE_CSS.split('.rank-sort-btn {')[1].split('}')[0]
+    assert 'flex: 1 1 0' in sort_css
+    assert 'white-space: nowrap' in sort_css
+    assert 'text-align: center' in sort_css
+    assert 'flex: 0 0 auto' not in sort_css
+
+
 def test_frontend_chart_fills_card_width():
     # 고정 width=290 대신 viewBox + CSS width:100%
     chart = _js_block('function buildPriceChart(', '// -------------------- 차트 툴팁')
@@ -1209,7 +1226,7 @@ def test_frontend_brand_icons_and_theme():
     assert 'href="./images/icon-180.png"' in INDEX_HTML
     assert 'content="#0f172a"' in INDEX_HTML
     assert 'images/icon-32.png' in SW_JS
-    assert 'howmuch-home-v5' in SW_JS
+    assert 'howmuch-home-v6' in SW_JS
     assert (Path(__file__).parent / 'generate_icons.py').exists()
     assert (Path(__file__).parent / 'images' / 'logo-source.png').exists()
 
@@ -1349,7 +1366,8 @@ def test_frontend_search_covers_gu_dong_and_complex_with_badges():
     # 구/동 선택 시 이동
     move = _js_block('function moveToArea(', 'function newestDateForKey(')
     assert 'map.setLevel(MARKER_MAX_LEVEL' in move
-    assert 'if (map.getLevel() > DONG_MAX_LEVEL) map.setLevel(DONG_MAX_LEVEL);' in move
+    assert 'if (map.getLevel() > DONG_MAX_LEVEL) {' in move
+    assert 'map.setLevel(DONG_MAX_LEVEL, { animate: { duration: 220 } });' in move
     assert 'focusFeature(' in move
     assert 'FOCUS_STROKE' in APP_JS
     assert '.area-label.focus' in STYLE_CSS
@@ -1410,7 +1428,10 @@ def test_frontend_polygon_click_zooms_in_never_out():
     assert 'setBounds' not in zoom
     # 클릭 지점 앵커로 2단계 줌인, 절대 줌아웃 금지
     assert 'Math.min(level, Math.max(2, level - 2))' in zoom
-    assert "{ anchor: target, animate: true }" in zoom
+    assert "{ anchor: target, animate: { duration: 220 } }" in zoom
+    # 검색 이동도 같은 빠른 애니메이션
+    move_area = _js_block('function moveToArea(', 'function newestDateForKey(')
+    assert "animate: { duration: 220 }" in move_area
     # 폴리곤 클릭은 mouseEvent.latLng를 넘긴다
     assert "addListener(polygon, 'click', (mouseEvent)" in APP_JS
     assert 'mouseEvent.latLng' in APP_JS
