@@ -1249,7 +1249,7 @@ def test_frontend_brand_icons_and_theme():
     assert 'href="./images/icon-180.png"' in INDEX_HTML
     assert 'content="#0f172a"' in INDEX_HTML
     assert 'images/icon-32.png' in SW_JS
-    assert 'howmuch-home-v10' in SW_JS
+    assert 'howmuch-home-v11' in SW_JS
     assert (Path(__file__).parent / 'generate_icons.py').exists()
     assert (Path(__file__).parent / 'images' / 'logo-source.png').exists()
 
@@ -1554,6 +1554,25 @@ def test_frontend_legend_collapses_sideways_at_bottom_left():
     # 접힘 상태는 저장·복원한다
     assert 'legendCollapsed' in _js_block('function saveState(', 'function loadSavedState(')
     assert 'applyLegendCollapsed(saved' in APP_JS
+
+
+def test_frontend_legend_wrapper_keeps_clear_of_gps_button():
+    # 펼친 범례(칩 + 카드 전체)가 우측 하단 현위치 버튼을 덮지 않게, 범례 래퍼를
+    # 버튼 앞(right: 74px)에서 끓고 안쪽 범례만 줄어들게 둔다. 화면 폭별
+    # 하드코딩(@media max-width: 430px)은 431px 이상에서 다시 겹쳐서 쓰지 않는다.
+    stack_css = STYLE_CSS.split('.map-status {')[1].split('}')[0]
+    gps_css = STYLE_CSS.split('.gps-btn {')[1].split('}')[0]
+    gps_right = int(re.search(r'right:\s*(\d+)px', gps_css).group(1))
+    gps_width = int(re.search(r'width:\s*(\d+)px', gps_css).group(1))
+    wrap_right = int(re.search(r'right:\s*(\d+)px', stack_css).group(1))
+    # 버튼이 차지하는 폭(16 + 46 = 62px)보다 래퍼 끝을 더 안쪽에 두어 10px 이상 여백을 남긴다
+    assert wrap_right >= gps_right + gps_width + 10
+    assert 'max-width: calc(100vw - 84px)' in stack_css
+    assert 'left: 10px' in stack_css and 'bottom: 14px' in stack_css
+    legend_css = STYLE_CSS.split('.choro-legend {')[1].split('}')[0]
+    assert 'min-width: 0' in legend_css      # flex 기본 min-width: auto가 max-width를 넘기지 않게
+    assert 'flex: 0 1 auto' in legend_css
+    assert '@media (max-width: 430px)' not in STYLE_CSS
 
 
 def test_frontend_zoom_control_sits_above_gps_button():

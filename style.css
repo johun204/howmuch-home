@@ -366,10 +366,14 @@ button:focus-visible,
 /* 지도 좌측 최하단: 한 줄로 펼쳤다 접는 색상 범례(+ 접기 칩).
    패널·팝오버(--z-popover 1100)·상세(--z-detail 1200)보다 아래에 깔린다. */
 .map-status {
-    /* 카카오 스케일·로고(맨 아래 14px)와 겹치지 않게 그 위에서 시작한다. */
-    position: absolute; bottom: 14px; left: 10px; z-index: 900;
+    /* 카카오 스케일·로고(맨 아래 14px)와 겹치지 않게 그 위에서 시작한다.
+       우측 현위치 버튼(right 16px + 폭 46px = 62px)과는 12px 여백을 두고 멈춘다:
+       범례 래퍼 자체를 right: 74px(= 62 + 12)로 묶어, 좁은 화면에서 안쪽 범례가
+       버튼 쪽으로 밀고 나가지 못하게 한다. 칩 폭이 폰트·글자 크기 차이로 달라져도
+       (래퍼 안에서 범례만 줄어들 뿐) 버튼과의 여백은 그대로 유지된다. */
+    position: absolute; bottom: 14px; left: 10px; right: 74px; z-index: 900;
     display: flex; flex-direction: row; align-items: flex-end; gap: 6px;
-    max-width: calc(100vw - 20px); pointer-events: none;
+    max-width: calc(100vw - 84px); pointer-events: none;
 }
 /* 범례를 옆으로 접었다 폈다 하는 칩(◀ 접기 / ▶ 펼치기) */
 .legend-toggle {
@@ -391,12 +395,12 @@ button:focus-visible,
     border: 1px solid var(--line);
     backdrop-filter: blur(6px); box-shadow: var(--shadow-sm);
     max-width: min(74vw, 360px); overflow: hidden; pointer-events: auto;
+    /* 래퍼(right: 74px)가 남긴 폭 안에서만 쓰도록 줄어들 수 있게 한다.
+       min-width: 0 이 없으면 flex 기본값(min-width: auto = 내용 폭) 때문에
+       max-width를 넘겨 버튼을 덮는다. */
+    flex: 0 1 auto; min-width: 0;
     /* 접힘/펼침이 가로로 스르륵 이어지게 폭을 전환한다. */
     transition: max-width 0.26s ease, opacity 0.18s ease, padding 0.26s ease;
-}
-/* 좁은 화면에서는 우측 현위치 버튼(46px)까지 닿지 않게 범례 폭을 줄인다. */
-@media (max-width: 430px) {
-    .choro-legend { max-width: calc(100vw - 164px); }
 }
 .choro-legend[hidden] { display: none; }
 /* 접힌 상태: 칩만 남기고 범례는 폭 0으로 접힌다. */
