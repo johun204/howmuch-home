@@ -1343,6 +1343,9 @@ def test_frontend_heatmap_has_five_tiers_and_legend():
     assert '.map-status' in STYLE_CSS
     assert '--bottom-stack-height' in STYLE_CSS
     assert 'function updateBottomStackHeight(' in APP_JS
+    # 0건 회색이 실제로 보이도록 0건 채움 불투명도를 둔다
+    assert 'CHORO_ZERO_FILL_OPACITY' in APP_JS
+    assert 'count > 0 ? CHORO_BASE_FILL_OPACITY : CHORO_ZERO_FILL_OPACITY' in APP_JS
 
 
 def test_frontend_zero_count_dong_keeps_name_label():

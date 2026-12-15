@@ -24,6 +24,8 @@
     const TOAST_DURATION_MS = 10000;
     const CHORO_BASE_FILL_OPACITY = 0.42;
     const CHORO_MIN_FILL_OPACITY = 0.05;
+    // 0건 구/동은 범례의 연한 회색(#e2e8f0)이 실제로 보이도록 채운다.
+    const CHORO_ZERO_FILL_OPACITY = 0.55;
     const FOCUS_STROKE = '#f59e0b';      // 검색으로 이동한 구/동 강조 색
     const SEARCH_PAGE = 30;
     const STORAGE_KEY = 'howmuch-home.state.v1';
@@ -424,7 +426,7 @@
             // 허가 데이터는 서울 25개 구만 수집한다: 경기도는 회색으로 두고 숫자를 숨긴다.
             const permitOnlySeoul = isPermit && !feature.isSeoul;
             const count = permitOnlySeoul ? 0 : (statsSgg[feature.statKey] || 0);
-            const baseFill = permitOnlySeoul ? 0.5 : (count > 0 ? CHORO_BASE_FILL_OPACITY : CHORO_MIN_FILL_OPACITY);
+            const baseFill = permitOnlySeoul ? 0.5 : (count > 0 ? CHORO_BASE_FILL_OPACITY : CHORO_ZERO_FILL_OPACITY);
             const style = {
                 fillColor: permitOnlySeoul ? '#e3e7ea' : P.choroColorScale(count, breaksSgg, currentMode),
                 fillOpacity: opacityFor(baseFill),
@@ -443,7 +445,7 @@
             const count = statsDong[feature.statKey] || 0;
             const style = {
                 fillColor: P.choroColorScale(count, breaksDong, currentMode),
-                fillOpacity: opacityFor(count > 0 ? CHORO_BASE_FILL_OPACITY : CHORO_MIN_FILL_OPACITY),
+                fillOpacity: opacityFor(count > 0 ? CHORO_BASE_FILL_OPACITY : CHORO_ZERO_FILL_OPACITY),
                 strokeColor: focused ? FOCUS_STROKE : (markerTier ? '#95a5a6' : '#ffffff'),
                 strokeWeight: focused ? 4 : (markerTier ? 2.5 : 1.5),
                 strokeOpacity: focused ? 1 : 0.9,
