@@ -1488,9 +1488,20 @@
         if (!trade) return [];
         if (clusterAreasOn) {
             const groups = P.clusterAreaGroups(trade.history.map(h => P.recordArea(h)));
-            return P.filterHistoryByAreaGroup(trade.history, P.areaGroupOf(groups, detailArea));
+            return P.filterHistoryByAreaGroup(trade.history, P.areaGroupByCenter(groups, detailArea));
         }
         return P.filterHistoryByArea(trade.history, detailArea);
+    }
+
+    // 선택한 평형의 표시명: 묶기 ON이면 그룹 라벨('60㎡대'), OFF면 면적 구간('60㎡').
+    function detailAreaLabel(trade) {
+        if (detailArea == null) return '';
+        if (clusterAreasOn && trade) {
+            const group = P.areaGroupByCenter(
+                P.clusterAreaGroups(trade.history.map(h => P.recordArea(h))), detailArea);
+            if (group) return group.label;
+        }
+        return P.formatBand(detailArea);
     }
 
     function openDetail(key) {
@@ -1567,7 +1578,7 @@
             const bandLabel = P.formatBand(P.areaBand(s.latest.area));
             const delta = P.formatUkDelta(s.deltaUk);
             // 평형 탭을 고르면 요약 전체가 그 평형 기준으로 다시 계산된다.
-            const areaScope = detailArea == null ? '' : `${P.formatBand(detailArea)} `;
+            const areaScope = detailArea == null ? '' : `${detailAreaLabel(trade)} `;
             const prevLabel = detailArea != null
                 ? '직전 동일 평형 대비'
                 : (s.prev ? `직전 ${P.formatBand(P.areaBand(s.prev.area))} 대비` : '직전 거래 대비');
@@ -1682,7 +1693,7 @@
         const permitCount = permitHistory.length;
         const title = detailArea == null
             ? `📋 전체 내역 ${tradeCount + permitCount}건 (실거래 ${tradeCount}건 · 허가 ${permitCount}건)`
-            : `📋 ${P.formatBand(detailArea)} 내역 ${tradeCount}건`;
+            : `📋 ${detailAreaLabel(trade)} 내역 ${tradeCount}건`;
         return `
             <div class="popup-section">
                 <div class="popup-section-title">${escapeHtml(title)}</div>
@@ -1849,7 +1860,7 @@
 
         const title = detailArea == null
             ? '📈 기간 내 변동 추이'
-            : `📈 ${P.formatBand(detailArea)} 변동 추이`;
+            : `📈 ${detailAreaLabel(trade)} 변동 추이`;
 
         return `
             <div class="popup-section">

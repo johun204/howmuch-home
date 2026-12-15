@@ -1582,8 +1582,17 @@ def test_frontend_detail_summary_follows_selected_area():
     assert 'P.summarizeTrades(history)' in summary
     assert '직전 동일 평형 대비' in summary
     assert 'data-area-scope' in summary
-    assert '기준' in summary
+    assert 'detailAreaLabel(trade)' in summary
     assert 'function setDetailArea(' in APP_JS
+    # 탭 값(그룹 center)으로 그룹을 찾아야 실제로 그 평형만 요약에 들어간다
+    body = _js_block('function historyForDetail(', 'function detailAreaLabel(')
+    assert 'P.areaGroupByCenter(groups, detailArea)' in body
+    assert 'P.filterHistoryByAreaGroup(' in body
+    assert 'function areaGroupByCenter(' in PURE_JS
+    assert 'areaGroupOf, areaGroupByCenter,' in PURE_JS   # 내보내기 목록에도 포함
+    # 내역·차트 제목도 같은 평형명을 쓴다
+    assert '📋 ${detailAreaLabel(trade)} 내역' in APP_JS
+    assert '📈 ${detailAreaLabel(trade)} 변동 추이' in APP_JS
 
 
 if __name__ == "__main__":

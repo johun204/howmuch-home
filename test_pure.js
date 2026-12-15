@@ -466,5 +466,18 @@ test('pointSummary는 허가(금액 없음) 단지의 최근 날짜를 잃지 �
     assert.strictEqual(summary.count, 3);
 });
 
+test('areaGroupByCenter는 그룹 평균(center)으로 그룹을 찾는다', () => {
+    // 탭이 들고 있는 값은 그룹 면적의 평균이라 실제 면적 값이 아니다(areaGroupOf로는 못 찾는다).
+    const groups = P.clusterAreaGroups([59.98, 60.12, 84.9]);
+    assert.strictEqual(groups.length, 2);
+    const first = groups[0];
+    assert.ok(Math.abs(first.center - (59.98 + 60.12) / 2) < 1e-9, 'center는 면적 평균');
+    assert.strictEqual(P.areaGroupByCenter(groups, first.center), first);
+    assert.strictEqual(P.areaGroupOf(groups, first.center), null);
+    const history = [{ excluUseAr: 59.98, dealAmount: '90,000' }, { excluUseAr: 84.9, dealAmount: '150,000' }];
+    assert.strictEqual(P.filterHistoryByAreaGroup(history, P.areaGroupByCenter(groups, first.center)).length, 1);
+    assert.strictEqual(P.areaGroupByCenter(groups, 999), null);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

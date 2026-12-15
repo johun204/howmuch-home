@@ -312,6 +312,14 @@
         return (groups || []).find(group => group.areas.some(a => Math.abs(a - value) < 0.005)) || null;
     }
 
+    // 탭이 들고 있는 그룹 식별자(center)로 그룹을 찾는다.
+    // center는 그룹 면적의 평균이라 실제 면적 값이 아닐 수 있어 areaGroupOf로는 찾지 못한다.
+    function areaGroupByCenter(groups, center) {
+        const value = Number(center);
+        if (!isFinite(value)) return null;
+        return (groups || []).find(group => Math.abs(group.center - value) < 0.005) || null;
+    }
+
     // 선택한 평형대 그룹의 거래만 남긴다(group은 clusterAreaGroups 결과).
     function filterHistoryByAreaGroup(history, group) {
         if (!group) return (history || []).slice();
@@ -757,7 +765,7 @@
         PYEONG_M2, recordArea, formatArea, areaBand, formatBand, comma, formatManwon,
         formatUk, formatUkDelta, pricePerPyeong, summarizeTrades, filterHistoryByArea,
         areaFilterActive, filterByArea, areaRangeLabel, formatAreaNumber,
-        AREA_CLUSTER_TOLERANCE, clusterAreaGroups, areaGroupOf, filterHistoryByAreaGroup,
+        AREA_CLUSTER_TOLERANCE, clusterAreaGroups, areaGroupOf, areaGroupByCenter, filterHistoryByAreaGroup,
         shorten, pinContent, pointSummary, sortPoints,
         CHOSUNG_LIST, toChosung, isChosungOnly, keywordScore, searchScore, searchItems,
         buildDisplayName, aggregateData, computeStatsBy, sigunguStats, dongStats,
