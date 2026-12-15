@@ -505,11 +505,29 @@
 
     // -------------------- 마커 / 클러스터 -------------------- //
     const pinImageCache = new Map();
-    // 시안 3 핀(슬림형): 위 흰 박스(대표 전용면적) + 아래 색 박스(실거래가) + 단지명 라벨.
+    // 시안 3 핀(슬림형): 위 흰 박스(대표 전용면적) + 아래 색 박스(실거래가) + 단지명 배지.
     // 132×96이 지도를 많이 가려 84×58로 줄였다(면적 기준 약 63% 축소, 앵커는 꼬리 끝).
     const PIN_WIDTH = 84;
     const PIN_HEIGHT = 58;
     const PIN_TIP_Y = 48;   // 좌표에 꽂히는 꼬리 끝
+    // 단지명 라벨: 투명 글자 대신 흰 배경 + 마커 색 테두리 알약 배지로 지도 위에서도 선명하게.
+    const LABEL_HEIGHT = 17;
+    const LABEL_GAP = 4;
+    const LABEL_PAD_X = 8;
+    const LABEL_FONT_SIZE = 9.5;
+    const LABEL_MAX_WIDTH = 168;
+    const LABEL_FONT = "800 9.5px 'Pretendard','Malgun Gothic','Apple SD Gothic Neo',sans-serif";
+    let labelMeasureCtx = null;
+
+    function measureLabelWidth(text) {
+        if (!labelMeasureCtx) labelMeasureCtx = document.createElement('canvas').getContext('2d');
+        labelMeasureCtx.font = LABEL_FONT;
+        return labelMeasureCtx.measureText(String(text || '')).width;
+    }
+
+    function labelBadgeWidth(text) {
+        return Math.max(PIN_WIDTH, Math.min(LABEL_MAX_WIDTH, Math.ceil(measureLabelWidth(text)) + LABEL_PAD_X * 2));
+    }
 
     function markerLabel(pt) {
         return P.pinContent(pt, currentMode).name || P.buildDisplayName(pt);
@@ -521,22 +539,38 @@
         const signature = `${content.kind}|${content.top}|${content.main}|${content.name}`;
         if (pinImageCache.has(signature)) return pinImageCache.get(signature);
 
-        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${PIN_WIDTH}" height="${PIN_HEIGHT}" viewBox="0 0 ${PIN_WIDTH} ${PIN_HEIGHT}">`
+        const label = content.name || '';
+        const width = label ? labelBadgeWidth(label) : PIN_WIDTH;
+        const height = label ? PIN_TIP_Y + LABEL_GAP + LABEL_HEIGHT + 2 : PIN_HEIGHT;
+        const left = (width - PIN_WIDTH) / 2;
+        const cx = width / 2;
+        const fontAttr = `font-family="'Pretendard','Malgun Gothic','Apple SD Gothic Neo',sans-serif"`;
+        const badgeY = PIN_TIP_Y + LABEL_GAP;
+        const badge = label
+            ? `<rect x="0.9" y="${badgeY}" width="${width - 1.8}" height="${LABEL_HEIGHT - 1.8}" `
+                + `rx="${(LABEL_HEIGHT - 1.8) / 2}" fill="#ffffff" stroke="${theme.body}" stroke-width="1.6" filter="url(#labelShadow)"/>`
+                + `<text x="${cx}" y="${badgeY + LABEL_HEIGHT / 2 + 3.2}" text-anchor="middle" font-size="${LABEL_FONT_SIZE}" `
+                + `font-weight="800" fill="#0f172a" ${fontAttr}>${escapeXml(label)}</text>`
+            : '';
+
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`
+            + `<defs><filter id="labelShadow" x="-30%" y="-60%" width="160%" height="260%">`
+            + `<feDropShadow dx="0" dy="1" stdDeviation="1.1" flood-color="#0f172a" flood-opacity="0.32"/></filter></defs>`
+            + `<g transform="translate(${left} 0)">`
             // 꼬리는 몸통에 가려지도록 먼저 그린다.
             + `<path d="M33 36 H51 L42 ${PIN_TIP_Y} Z" fill="${theme.body}" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>`
             + `<path d="M11 3 H73 A6 6 0 0 1 79 9 V30 A6 6 0 0 1 73 36 H11 A6 6 0 0 1 5 30 V9 A6 6 0 0 1 11 3 Z" fill="${theme.body}" stroke="#ffffff" stroke-width="2"/>`
             + `<path d="M10 4 H74 A4.5 4.5 0 0 1 78.5 8.5 V18 H5.5 V8.5 A4.5 4.5 0 0 1 10 4 Z" fill="${theme.head}"/>`
-            + `<text x="42" y="15.5" text-anchor="middle" font-size="10.5" font-weight="800" fill="${theme.headText}" font-family="'Malgun Gothic','Apple SD Gothic Neo',sans-serif">${escapeXml(content.top)}</text>`
-            + `<text x="42" y="32.5" text-anchor="middle" font-size="12.5" font-weight="800" fill="${theme.bodyText}" font-family="'Malgun Gothic','Apple SD Gothic Neo',sans-serif">${escapeXml(content.main)}</text>`
-            + (content.name
-                ? `<text x="42" y="55" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f172a" stroke="#ffffff" stroke-width="2.6" paint-order="stroke" font-family="'Malgun Gothic','Apple SD Gothic Neo',sans-serif">${escapeXml(content.name)}</text>`
-                : '')
+            + `<text x="42" y="15.5" text-anchor="middle" font-size="10.5" font-weight="800" fill="${theme.headText}" ${fontAttr}>${escapeXml(content.top)}</text>`
+            + `<text x="42" y="32.5" text-anchor="middle" font-size="12.5" font-weight="800" fill="${theme.bodyText}" ${fontAttr}>${escapeXml(content.main)}</text>`
+            + `</g>`
+            + badge
             + '</svg>';
 
         const image = new kakao.maps.MarkerImage(
             `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
-            new kakao.maps.Size(PIN_WIDTH, PIN_HEIGHT),
-            { offset: new kakao.maps.Point(42, PIN_TIP_Y), alt: `${P.buildDisplayName(pt)} ${content.top} ${content.main}` }
+            new kakao.maps.Size(width, height),
+            { offset: new kakao.maps.Point(cx, PIN_TIP_Y), alt: `${P.buildDisplayName(pt)} ${content.top} ${content.main}` }
         );
         pinImageCache.set(signature, image);
         return image;
@@ -560,11 +594,11 @@
             // 시안 3 핀과 패밀리 룩: 위 흰 미니 라벨(N단지) + 아래 색 바디(거래 건수) + 꼬리.
             const tier = P.clusterTier(shown);
             const body = CLUSTER_BODY_COLOR[currentMode] || CLUSTER_BODY_COLOR.trade;
-            const size = tier === 'large' ? { w: 64, h: 46, label: 10, count: 14 }
-                : (tier === 'medium' ? { w: 56, h: 42, label: 9.5, count: 13 }
-                : { w: 48, h: 38, label: 9, count: 12 });
+            const size = tier === 'large' ? { w: 68, h: 46, label: 10, count: 14 }
+                : (tier === 'medium' ? { w: 60, h: 42, label: 9.5, count: 13 }
+                : { w: 52, h: 38, label: 9, count: 12 });
             const style = el.style;
-            el.innerHTML = `<span class="cl-gu">${markers.length}단지</span>`
+            el.innerHTML = `<span class="cl-gu">${markers.length}개 단지</span>`
                 + `<span class="cl-count">${shown}건</span>`
                 + `<i class="cl-tail"></i>`;
             style.width = `${size.w}px`;
@@ -588,7 +622,8 @@
             const tailEl = el.querySelector('.cl-tail');
             if (labelEl) {
                 labelEl.style.fontSize = `${size.label}px`;
-                labelEl.style.padding = '2px 0 3px';
+                labelEl.style.padding = '2px 3px 3px';
+                labelEl.style.whiteSpace = 'nowrap';
             }
             if (countEl) countEl.style.fontSize = `${size.count}px`;
             if (tailEl) tailEl.style.background = body;

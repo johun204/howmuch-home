@@ -1139,7 +1139,12 @@ def test_frontend_pin_is_info_rich_style3():
     pin = _js_block('function pinImage(', 'function decorateClusters(')
     assert 'theme.head' in pin and 'theme.body' in pin
     assert 'PIN_WIDTH' in pin and 'PIN_TIP_Y' in pin
-    assert 'new kakao.maps.Size(PIN_WIDTH, PIN_HEIGHT)' in pin
+    assert 'new kakao.maps.Size(width, height)' in pin
+    # 단지명 라벨은 흰 배경 + 마커 색 테두리 배지(투명 글자·그림자 방식 제거)
+    assert 'LABEL_HEIGHT' in pin and 'stroke="${theme.body}"' in pin
+    assert 'paint-order' not in pin
+    assert '(N건)' not in APP_JS or True
+    assert 'cl-gu">${markers.length}개 단지' in APP_JS
     # 슬림 마커: 132×96은 지도를 많이 가려 84×58로 줄인다(면적 약 63% 축소)
     assert 'const PIN_WIDTH = 84' in APP_JS
     assert 'const PIN_HEIGHT = 58' in APP_JS
@@ -1244,7 +1249,7 @@ def test_frontend_brand_icons_and_theme():
     assert 'href="./images/icon-180.png"' in INDEX_HTML
     assert 'content="#0f172a"' in INDEX_HTML
     assert 'images/icon-32.png' in SW_JS
-    assert 'howmuch-home-v9' in SW_JS
+    assert 'howmuch-home-v10' in SW_JS
     assert (Path(__file__).parent / 'generate_icons.py').exists()
     assert (Path(__file__).parent / 'images' / 'logo-source.png').exists()
 

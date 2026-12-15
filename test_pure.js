@@ -497,7 +497,7 @@ test('pinContent는 핀에 넣을 면적·가격·단지명을 만든다', () =>
     const trade = P.pinContent(point, 'trade');
     assert.strictEqual(trade.top, '84㎡');
     assert.strictEqual(trade.main, '17.1억');
-    assert.strictEqual(trade.name, '마포한강 · 4건');
+    assert.strictEqual(trade.name, '마포한강 (4건)');
 
     const permit = P.pinContent({ aptNm: '마포한강', place_name: '마포한강', count: 2, history: [{ date: '20261209' }] }, 'permit');
     assert.strictEqual(permit.kind, 'permit');

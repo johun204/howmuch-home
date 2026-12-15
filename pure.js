@@ -352,7 +352,7 @@
             kind: 'trade',
             top: band != null ? formatBand(band) : '실거래',
             main: summary.latest ? formatUk(summary.latest.uk) : `${point.count}건`,
-            name: `${shorten(name, 7)} · ${point.count}건`,
+            name: `${shorten(name, 10)} (${point.count}건)`,
         };
     }
 
