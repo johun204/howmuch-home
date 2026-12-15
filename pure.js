@@ -427,27 +427,168 @@
         return text.length > 0 && [...text].every(ch => CHOSUNG_SET.has(ch));
     }
 
-    // 단지명 일치 > 단지명 시작 > 단지명 포함 > 초성 일치 > 주소 포함 순으로 점수를 준다.
-    // (예전에는 주소 문자열에 초성 부분일치만 봐서 'ㅈㅅㄹ'에 '우장산롯데'가 섞였다)
-    function keywordScore(item, keyword) {
-        const kw = String(keyword || '');
-        if (!kw) return -1;
-        const chosungQuery = isChosungOnly(kw);
-        const needle = chosungQuery ? toChosung(kw) : kw.toLowerCase();
+    // -------------------- 검색: 정규화·질의 준비 -------------------- //
+    // 공백·'아파트' 같은 표기 차이는 무시하고 비교한다('남가좌동 현대아파트' == '남가좌동현대').
+    const SEARCH_SUFFIXES = ['아파트', '공동주택', '단지'];
 
-        const names = [...new Set([item.aptNm, item.place_name].filter(Boolean).map(String))];
-        let best = -1;
-        for (const name of names) {
-            const target = chosungQuery ? toChosung(name) : name.toLowerCase();
-            if (target === needle) best = Math.max(best, 100);
-            else if (target.startsWith(needle)) best = Math.max(best, 80);
-            else if (target.includes(needle)) best = Math.max(best, 60);
+    function compactSearchText(str) {
+        let text = String(str || '').toLowerCase().replace(/\s+/g, '');
+        for (const suffix of SEARCH_SUFFIXES) {
+            if (text.length > suffix.length + 1 && text.endsWith(suffix)) {
+                text = text.slice(0, -suffix.length);
+                break;
+            }
+        }
+        return text;
+    }
+
+    // 점수 띠(높을수록 정확). 구·동(place)과 단지(complex)가 같은 자를 쓰도록 한 곳에 모은다.
+    const SEARCH_SCORE = {
+        EXACT: 1000,          // 정규화 완전 일치
+        PREFIX: 940,          // 접두사 일치
+        NAME_SUB: 900,        // 단지명 연속 부분 일치(앞쪽일수록 가산)
+        NAME_SPLIT: 830,      // 이름을 2~3조각으로 쪼개 모두 포함(어순 무관)
+        COMBINED_SPLIT: 790,  // 단지명+주소를 합쳐 모든 조각 포함
+        ADDRESS_SUB: 760,     // 주소(구·동) 연속 부분 일치
+        WEAK_NAME: 460,       // 단지명 2글자 이상 부분 일치(긴 조각일수록 가산)
+        WEAK_ADDRESS: 380,    // 주소 2글자 이상 부분 일치
+        CHO_EXACT: 980,
+        CHO_PREFIX: 940,
+        CHO_SUB: 900,
+        LABEL_PENALTY: 40,    // '마포구 아현동' 같은 전체 표기로만 걸린 경우
+        SUB_PENALTY: 120,     // 상위 지역(시·도)으로만 걸린 경우
+    };
+
+    const SEARCH_QUERY_CACHE = new Map();
+
+    /**
+     * 질의를 한 번만 정규화해 둔다(타이핑할 때마다 단지 3만여 건을 훑기 때문).
+     * splits: 띄어쓰기 없이 붙여 쓴 질의를 2~3조각으로 나눈 목록('상도힐스테이트' → ['상도','힐스테이트']).
+     */
+    function prepareQuery(raw) {
+        const trimmed = String(raw || '').trim();
+        const key = trimmed;
+        const cached = SEARCH_QUERY_CACHE.get(key);
+        if (cached) return cached;
+
+        const chosung = isChosungOnly(trimmed);
+        const compact = compactSearchText(trimmed);
+        const splits = [];
+        if (!chosung && compact.length >= 4) {
+            for (let i = 2; i <= compact.length - 2; i++) {
+                splits.push([compact.slice(0, i), compact.slice(i)]);
+            }
+            if (compact.length >= 6 && compact.length <= 11) {
+                for (let i = 2; i <= compact.length - 4; i++) {
+                    for (let j = i + 2; j <= compact.length - 2; j++) {
+                        splits.push([compact.slice(0, i), compact.slice(i, j), compact.slice(j)]);
+                    }
+                }
+            }
+        }
+        const prepared = { raw: trimmed, chosung, compact, splits: splits.slice(0, 48) };
+        SEARCH_QUERY_CACHE.set(key, prepared);
+        return prepared;
+    }
+
+    // 단지 하나의 비교용 문자열(단지명들 + 주소)은 항목별로 한 번만 만든다.
+    const SEARCH_TARGET_CACHE = typeof WeakMap === 'function' ? new WeakMap() : new Map();
+
+    function searchTargets(item) {
+        const cached = SEARCH_TARGET_CACHE.get(item);
+        if (cached) return cached;
+        const names = [];
+        [item.aptNm, item.place_name].forEach(raw => {
+            const compacted = compactSearchText(raw);
+            if (compacted && !names.includes(compacted)) names.push(compacted);
+        });
+        const address = compactSearchText(item.address);
+        const target = { names, address, merged: names.join('') + address };
+        SEARCH_TARGET_CACHE.set(item, target);
+        return target;
+    }
+
+    // 연속 일치의 띠: 완전 일치 > 접두사 > 앞쪽 부분 일치(위치가 뒤로 갈수록 감점)
+    function substringTier(target, needle) {
+        if (!target || !needle) return -1;
+        const at = target.indexOf(needle);
+        if (at < 0) return -1;
+        if (at === 0) return target.length === needle.length ? SEARCH_SCORE.EXACT : SEARCH_SCORE.PREFIX;
+        return SEARCH_SCORE.NAME_SUB - Math.min(40, at * 4);
+    }
+
+    // 두 문자열의 최장 공통 연속 조각 길이(2글자 미만은 노이즈로 본다).
+    function longestCommonRun(needle, target) {
+        const n = String(needle || ''), t = String(target || '');
+        const max = Math.min(n.length, t.length, 6);
+        for (let len = max; len >= 2; len--) {
+            for (let i = 0; i + len <= n.length; i++) {
+                if (t.includes(n.slice(i, i + len))) return len;
+            }
+        }
+        return 0;
+    }
+
+    // 붙여 쓴 질의를 조각내 모두 들어 있는지 본다('상도힐스테이트' → '힐스테이트'+'상도').
+    function splitMatch(target, splits) {
+        for (const parts of splits) {
+            if (parts.every(part => target.includes(part))) return parts.length;
+        }
+        return 0;
+    }
+
+    // 단지명 일치 > 단지명 시작 > 단지명 포함 > 조각(어순 무관) 일치 > 주소 > 부분 일치 순.
+    // 1글자만 우연히 겹치는 무관한 단지는 버리고, 같은 이름이면 짧은 쪽이 앞선다.
+    function keywordScore(item, keyword) {
+        const query = prepareQuery(keyword);
+        if (!query.raw) return -1;
+        const targets = searchTargets(item);
+
+        if (query.chosung) {
+            let best = -1;
+            for (const name of targets.names) {
+                const chosung = toChosung(name);
+                if (chosung === query.raw) best = Math.max(best, SEARCH_SCORE.CHO_EXACT);
+                else if (chosung.startsWith(query.raw)) best = Math.max(best, SEARCH_SCORE.CHO_PREFIX);
+                else if (chosung.includes(query.raw)) best = Math.max(best, SEARCH_SCORE.CHO_SUB);
+            }
+            // 초성은 단지명에만 적용한다. 주소 초성까지 보면 '잠실로'의 ㅈㅅㄹ 때문에
+            // 엉뚱한 단지(우장산롯데 등)가 섞인다.
+            return best;
         }
 
-        const address = String(item.address || '');
-        // 초성 검색은 단지명에만 적용한다. 주소 초성까지 보면 '잠실로'의 ㅈㅅㄹ 때문에
-        // 엉뚱한 단지(우장산롯데 등)가 섞인다.
-        if (!chosungQuery && address.toLowerCase().includes(needle)) best = Math.max(best, 30);
+        let best = -1;
+        for (const name of targets.names) best = Math.max(best, substringTier(name, query.compact));
+        if (best >= SEARCH_SCORE.PREFIX) return best;
+
+        if (query.splits.length) {
+            // 이름 안에서만 조각이 다 맞으면 더 정확한 일치로 본다.
+            let nameParts = 0;
+            for (const name of targets.names) nameParts = Math.max(nameParts, splitMatch(name, query.splits));
+            if (nameParts) return Math.max(best, SEARCH_SCORE.NAME_SPLIT - (nameParts - 2) * 10);
+            if (splitMatch(targets.merged, query.splits)) {
+                return Math.max(best, SEARCH_SCORE.COMBINED_SPLIT);
+            }
+        }
+        if (best >= 0) return best;
+
+        if (targets.address) {
+            const addressScore = substringTier(targets.address, query.compact);
+            if (addressScore >= 0) {
+                // 주소(구·동)로만 걸린 경우: 단지명 일치보다 낮게(최대 ADDRESS_SUB)
+                return Math.max(SEARCH_SCORE.WEAK_ADDRESS,
+                    Math.min(SEARCH_SCORE.ADDRESS_SUB, addressScore - 140));
+            }
+        }
+
+        // 마지막 보루: 2글자 이상 연속 일치만 인정(1글자 우연 일치는 노이즈).
+        let run = 0;
+        for (const name of targets.names) run = Math.max(run, longestCommonRun(query.compact, name));
+        if (run >= 2) return Math.max(best, SEARCH_SCORE.WEAK_NAME + run * 20);
+        if (targets.address) {
+            const addressRun = longestCommonRun(query.compact, targets.address);
+            if (addressRun >= 2) return Math.max(best, SEARCH_SCORE.WEAK_ADDRESS + addressRun * 10);
+        }
         return best;
     }
 
@@ -498,24 +639,35 @@
 
     // 구/동은 이름(마포구, 아현동)과 전체 표기(마포구 아현동)를 모두 본다.
     // 그래서 '마포구'로 검색하면 마포구 자체가 먼저, 이어서 마포구의 동들이 나온다.
+    // 단지 검색과 같은 점수 띠(SEARCH_SCORE)를 쓰므로 '마포'에서 구와 단지가 동점이면
+    // 구가 먼저 나온다(유형 순서).
     function placeKeywordScore(place, keyword) {
-        const kw = String(keyword || '');
-        if (!kw || !place) return -1;
-        const chosungQuery = isChosungOnly(kw);
-        const needle = chosungQuery ? kw : kw.toLowerCase();
+        const query = prepareQuery(keyword);
+        if (!query.raw || !place) return -1;
+        const name = compactSearchText(place.name);
 
-        const name = String(place.name || '');
-        const nameTarget = chosungQuery ? toChosung(name) : name.toLowerCase();
-        if (nameTarget === needle) return 100;
-        if (nameTarget.startsWith(needle)) return 80;
-        if (nameTarget.includes(needle)) return 60;
+        if (query.chosung) {
+            const chosung = toChosung(name);
+            if (chosung === query.raw) return SEARCH_SCORE.CHO_EXACT;
+            if (chosung.startsWith(query.raw)) return SEARCH_SCORE.CHO_PREFIX;
+            if (chosung.includes(query.raw)) return SEARCH_SCORE.CHO_SUB;
+            return -1;
+        }
 
-        const label = String(place.label || '');
-        const labelTarget = chosungQuery ? toChosung(label) : label.toLowerCase();
-        if (labelTarget === needle) return 70;
-        if (labelTarget.startsWith(needle)) return 40;
-        if (labelTarget.includes(needle)) return 30;
-        return -1;
+        const direct = substringTier(name, query.compact);
+        if (direct >= 0) return direct;
+
+        const label = substringTier(compactSearchText(place.label), query.compact);
+        if (label >= 0) return Math.max(1, Math.min(label, SEARCH_SCORE.PREFIX) - SEARCH_SCORE.LABEL_PENALTY);
+
+        const sub = substringTier(compactSearchText(place.sub), query.compact);
+        if (sub >= 0) return Math.max(1, Math.min(sub, SEARCH_SCORE.PREFIX) - SEARCH_SCORE.SUB_PENALTY);
+
+        if (query.splits.length && splitMatch(compactSearchText(place.label) || name, query.splits)) {
+            return SEARCH_SCORE.NAME_SPLIT - SEARCH_SCORE.SUB_PENALTY;
+        }
+        const run = longestCommonRun(query.compact, name);
+        return run >= 2 ? SEARCH_SCORE.WEAK_NAME + run * 20 : -1;
     }
 
     function placeScore(place, query) {

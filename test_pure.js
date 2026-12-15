@@ -144,6 +144,61 @@ test('searchItems는 점수 내림차순으로 정렬한다', () => {
     assert.strictEqual(order[0], '잠실엘스');
 });
 
+// -------------------- 검색: 어순·부분 일치 -------------------- //
+const SEARCH_SAMPLE = [
+    { aptNm: '힐스테이트', place_name: '힐스테이트상도아파트', address: '서울특별시 동작구 상도동 100', lat: '37.50', lng: '126.95' },
+    { aptNm: '힐스테이트강남', place_name: '힐스테이트강남', address: '서울특별시 강남구 역삼동 1', lat: '37.49', lng: '127.03' },
+    { aptNm: '상도동삼성', place_name: '상도동삼성아파트', address: '서울특별시 동작구 상도동 200', lat: '37.51', lng: '126.96' },
+    { aptNm: '현대', place_name: '남가좌동현대아파트', address: '서울특별시 서대문구 남가좌동 5', lat: '37.57', lng: '126.92' },
+    { aptNm: '남가좌두산', place_name: '남가좌두산', address: '서울특별시 서대문구 남가좌동 7', lat: '37.58', lng: '126.93' },
+    { aptNm: '잠실엘스', place_name: '잠실엘스', address: '서울특별시 송파구 잠실동 1', lat: '37.51', lng: '127.10' },
+];
+
+const topNames = query => P.searchItems(SEARCH_SAMPLE, query).map(r => r.item.aptNm);
+
+test('띄어쓰기가 달라도 같은 단지를 찾는다(상도 힐스테이트)', () => {
+    assert.strictEqual(topNames('힐스테이트 상도')[0], '힐스테이트');
+    assert.strictEqual(topNames('힐스테이트상도')[0], '힐스테이트');
+});
+
+test('어순이 바뀌고 붙여 써도 같은 단지를 찾는다(상도힐스테이트)', () => {
+    assert.strictEqual(topNames('상도힐스테이트')[0], '힐스테이트');
+    // 브랜드만 같은 단지(힐스테이트강남)는 뒤로 밀리고, 다른 브랜드(상도동삼성)는 더 뒤
+    const names = topNames('상도힐스테이트');
+    assert.ok(names.indexOf('힐스테이트강남') > names.indexOf('힐스테이트'));
+    assert.ok(names.indexOf('상도동삼성') > names.indexOf('힐스테이트강남'));
+});
+
+test('중간 글자가 생략된 이름도 찾는다(남가좌현대 → 남가좌동현대아파트)', () => {
+    assert.strictEqual(topNames('남가좌현대')[0], '현대');
+    assert.strictEqual(topNames('남가좌 현대')[0], '현대');
+    // '현대'만 남는 다른 단지(남가좌두산)는 앞서지 않는다
+    assert.ok(topNames('남가좌현대').indexOf('남가좌두산') > 0);
+});
+
+test('무관한 단지는 1~2글자만 겹쳐도 결과에서 빠진다', () => {
+    const names = topNames('상도힐스테이트');
+    assert.ok(!names.includes('잠실엘스'), '잠실엘스가 섞이면 안 된다');
+    assert.ok(!topNames('남가좌현대').includes('잠실엘스'));
+    assert.strictEqual(P.searchItems(SEARCH_SAMPLE, '상도힐스테이트').length, 3);
+});
+
+test('정확도순: 완전 일치 > 접두사 > 부분 일치 > 조각 일치', () => {
+    const names = topNames('힐스테이트');
+    assert.strictEqual(names[0], '힐스테이트');            // 완전 일치
+    assert.ok(names.indexOf('힐스테이트강남') === 1);
+    const item = { aptNm: '래미안대치팰리스', place_name: '래미안대치팰리스', address: '서울특별시 강남구 대치동 1' };
+    const exact = P.searchScore(item, '래미안대치팰리스');
+    const prefix = P.searchScore(item, '래미안대치');
+    const sub = P.searchScore(item, '대치팰리스');
+    const split = P.searchScore(item, '대치래미안');
+    assert.ok(exact > prefix, `완전(${exact}) > 접두사(${prefix})`);
+    assert.ok(prefix > sub, `접두사(${prefix}) > 부분(${sub})`);
+    assert.ok(sub > split, `부분(${sub}) > 조각(${split})`);
+    assert.ok(split > 0);
+    assert.ok(P.searchScore(SEARCH_SAMPLE[3], '남가좌현대') > P.searchScore(SEARCH_SAMPLE[4], '남가좌현대'));
+});
+
 // -------------------- 구·동 통합 검색 -------------------- //
 const PLACES = [
     { type: 'gu', name: '마포구', sub: '서울특별시', label: '서울특별시 마포구' },
