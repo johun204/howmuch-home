@@ -1482,6 +1482,8 @@
         rankRowCache = { rows: buildRankingRows(), rendered: 0 };
         appendRankRows();
         renderRankFooter();
+        // 탭·정렬·필터가 바뀌면 목록은 처음부터 보여준다(이전 스크롤 위치가 남지 않게).
+        container.scrollTop = 0;
     }
 
     // -------------------- 상세 카드 -------------------- //

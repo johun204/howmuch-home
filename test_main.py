@@ -1523,7 +1523,7 @@ def test_frontend_update_badge_is_bottom_center():
     assert 'translateX(-50%)' in STYLE_CSS.split('.last-updated.show {')[1].split('}')[0]
     assert 'translateX(-50%)' in STYLE_CSS.split('.last-updated.fading {')[1].split('}')[0]
     stack_css = STYLE_CSS.split('.map-status {')[1].split('}')[0]
-    assert 'left: 10px' in stack_css and 'bottom: 10px' in stack_css
+    assert 'left: 10px' in stack_css and 'bottom: 14px' in stack_css   # 카카오 스케일/로고 위
     # 배지는 범례 스택에서 빠져 독립 배치된다
     assert '<div id="last-updated" class="last-updated"></div>' in INDEX_HTML
     status_inner = INDEX_HTML.split('<div id="mapStatus" class="map-status">')[1].split('\n\n')[0]

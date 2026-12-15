@@ -365,7 +365,8 @@ button:focus-visible,
 /* 지도 좌측 최하단: 한 줄로 펼쳤다 접는 색상 범례(+ 접기 칩).
    패널·팝오버(--z-popover 1100)·상세(--z-detail 1200)보다 아래에 깔린다. */
 .map-status {
-    position: absolute; bottom: 10px; left: 10px; z-index: 900;
+    /* 카카오 스케일·로고(맨 아래 14px)와 겹치지 않게 그 위에서 시작한다. */
+    position: absolute; bottom: 14px; left: 10px; z-index: 900;
     display: flex; flex-direction: row; align-items: flex-end; gap: 6px;
     max-width: calc(100vw - 20px); pointer-events: none;
 }
