@@ -457,6 +457,29 @@ button:focus-visible,
     width: 10px; height: 10px; border-radius: 3px; display: inline-block;
     box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.10);
 }
+/* 등락률 범례: 구간 칩 대신 -5% ~ 0% ~ +5% 연속 그라데이션 바 하나 + 보합(0%) 칩.
+   숫자가 짧아 360px에서도 한 줄에 들어가고, 폭이 모자라면 보합 칩만 아랫줄로 내려간다. */
+.choro-legend[data-mode="change"] { gap: 4px 8px; }
+.choro-legend .cl-scale {
+    flex: 1 1 auto; min-width: 74px;
+    display: flex; flex-direction: column; gap: 2px;
+}
+.choro-legend .cl-bar {
+    display: block; width: 100%; height: 8px; border-radius: 999px;
+    box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.14);
+}
+.choro-legend .cl-ticks {
+    display: flex; justify-content: space-between;
+    font-size: 8.5px; font-weight: 800; color: var(--muted); letter-spacing: -0.02em;
+}
+.choro-legend .cl-flat {
+    display: inline-flex; align-items: center; gap: 3px; white-space: nowrap;
+    font-size: 9.5px; font-weight: 800; color: var(--ink-2);
+}
+.choro-legend .cl-flat i {
+    width: 9px; height: 9px; border-radius: 2px; display: inline-block;
+    box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.10);
+}
 /* 업데이트 배지는 화면 하단 중앙에 잠깐 나타났다가 서서히 사라진다(범례는 좌측 최하단 상시).
    범례가 펼쳐져 있을 때는 그 높이(--badge-lift)만큼 위로 올려 글자가 겹치지 않게 한다. */
 .last-updated {

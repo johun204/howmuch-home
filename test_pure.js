@@ -760,22 +760,83 @@ test('formatChangePct/changeDirection은 부호와 방향을 쓰고 0%·비교 �
     assert.strictEqual(P.changeValue('1.5'), 1.5);
 });
 
-test('changeColorScale/changeLegend는 하락 파랑~보합 회색~상승 빨강 7단계를 만든다', () => {
-    assert.strictEqual(P.changeColorScale(0), P.HEAT_ZERO_COLOR);
-    assert.strictEqual(P.changeColorScale(0.5), P.HEAT_ZERO_COLOR);
-    assert.strictEqual(P.changeColorScale(-0.5), P.HEAT_ZERO_COLOR);
-    assert.strictEqual(P.changeColorScale(1), P.CHANGE_RAMP.softUp);
-    assert.strictEqual(P.changeColorScale(3), P.CHANGE_RAMP.up);
-    assert.strictEqual(P.changeColorScale(9), P.CHANGE_RAMP.deepUp);
-    assert.strictEqual(P.changeColorScale(-1), P.CHANGE_RAMP.softDown);
-    assert.strictEqual(P.changeColorScale(-3), P.CHANGE_RAMP.down);
-    assert.strictEqual(P.changeColorScale(-9), P.CHANGE_RAMP.deepDown);
-    const legend = P.changeLegend();
-    assert.strictEqual(legend.length, 7);
-    assert.strictEqual(legend[3].color, P.HEAT_ZERO_COLOR);
-    assert.strictEqual(legend[0].label, '-5% 이하');
-    assert.strictEqual(legend[6].label, '+5% 이상');
+test('changeColorScale는 0%~±5% 연속 그라데이션이고 완전 0%만 보합 회색이다', () => {
+    // 화면에 '-'로 보이는 0%·비교 불가만 회색으로 둔다.
+    [0, null, undefined, NaN, '', 0.04, -0.04].forEach(pct => {
+        assert.strictEqual(P.changeColorScale(pct), P.HEAT_ZERO_COLOR, `보합 ${pct}`);
+    });
+    // ±0.1%는 회색이 아니라 연한 분홍/하늘로 확실히 색이 입혀진다.
+    const upTiny = P.changeColorScale(0.1);
+    const downTiny = P.changeColorScale(-0.1);
+    assert.notStrictEqual(upTiny, P.HEAT_ZERO_COLOR);
+    assert.notStrictEqual(downTiny, P.HEAT_ZERO_COLOR);
+    const upRgb = P.hexToRgb(upTiny);
+    const downRgb = P.hexToRgb(downTiny);
+    assert.ok(upRgb[0] > upRgb[1] && upRgb[1] === upRgb[2], `연분홍 ${upTiny}`);
+    assert.ok(upRgb[0] >= 240 && upRgb[1] >= 190, `아주 연한 분홍 ${upTiny}`);
+    assert.ok(downRgb[2] > downRgb[1] && downRgb[1] > downRgb[0], `연하늘 ${downTiny}`);
+    assert.ok(downRgb[2] >= 235, `아주 연한 하늘 ${downTiny}`);
+    // ±0.5%(예전엔 보합이던 구간)도 색을 입힌다.
+    assert.notStrictEqual(P.changeColorScale(0.5), P.HEAT_ZERO_COLOR);
+    assert.notStrictEqual(P.changeColorScale(-0.5), P.HEAT_ZERO_COLOR);
+    // 가운데(±2.5%)는 램프 중간색, ±5% 이상은 끝색으로 고정된다.
+    assert.strictEqual(P.changeColorScale(2.5), '#ef4444');
+    assert.strictEqual(P.changeColorScale(-2.5), '#3b82f6');
+    assert.strictEqual(P.changeColorScale(5), '#b91c1c');
+    assert.strictEqual(P.changeColorScale(10), '#b91c1c');
+    assert.strictEqual(P.changeColorScale(-5), '#1d4ed8');
+    assert.strictEqual(P.changeColorScale(-10), '#1d4ed8');
 });
+
+test('changeColorScale는 구간이 끊기지 않고 등락률에 따라 매끄럽게 진해진다', () => {
+    const steps = [];
+    for (let i = 1; i <= 50; i++) steps.push(i / 10);   // 0.1% ~ 5.0%
+    const lum = hex => {
+        const rgb = P.hexToRgb(hex);
+        return 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+    };
+    // 상승: 커질수록 어두워지고(단조), 이웃 0.1% 차이는 조금씩만 달라진다(끊김 없음).
+    for (let i = 1; i < steps.length; i++) {
+        const a = P.changeColorScale(steps[i - 1]);
+        const b = P.changeColorScale(steps[i]);
+        assert.ok(lum(b) <= lum(a) + 1e-9, `상승 단조 ${steps[i]}`);
+        assert.notStrictEqual(a, b, `상승 단계 구분 ${steps[i]}`);
+        assert.ok(Math.abs(P.hexToRgb(b)[1] - P.hexToRgb(a)[1]) <= 20, `상승 이웃 차이 ${steps[i]}`);
+    }
+    // 하락: 절댓값이 커질수록 어두워지고 이웃 차이가 작다.
+    for (let i = 1; i < steps.length; i++) {
+        const a = P.changeColorScale(-steps[i - 1]);
+        const b = P.changeColorScale(-steps[i]);
+        assert.ok(lum(b) <= lum(a) + 1e-9, `하락 단조 ${steps[i]}`);
+        assert.notStrictEqual(a, b, `하락 단계 구분 ${steps[i]}`);
+        assert.ok(Math.abs(P.hexToRgb(b)[0] - P.hexToRgb(a)[0]) <= 20, `하락 이웃 차이 ${steps[i]}`);
+    }
+    // 색 혼합 도우미: 양 끝과 가운데
+    assert.strictEqual(P.mixHex('#000000', '#ffffff', 0.5), '#808080');
+    assert.strictEqual(P.rampColorAt(['#000000', '#ffffff', '#000000'], 0.5), '#ffffff');
+    assert.strictEqual(P.rgbToHex([254, 226, 226]), '#fee2e2');
+    assert.strictEqual(P.hexToRgb('#fee2e2').join(','), '254,226,226');
+});
+
+test('changeLegend는 -5%~+5% 그라데이션 바 하나와 보합(0%) 칩만 돌려준다', () => {
+    const legend = P.changeLegend();
+    assert.strictEqual(legend.type, 'gradient');
+    assert.strictEqual(legend.flat, P.HEAT_ZERO_COLOR);
+    assert.strictEqual(legend.flatLabel, '보합(0%)');
+    assert.deepStrictEqual(legend.ticks, ['-5%', '0%', '+5%']);
+    assert.strictEqual(legend.gradient, P.changeGradientCss());
+    // 왼쪽 진한 파랑 → 가운데 보합 회색 → 오른쪽 진한 빨강
+    assert.strictEqual(legend.gradient.indexOf('linear-gradient(90deg,'), 0);
+    assert.ok(legend.gradient.includes('#1d4ed8 0%'), legend.gradient);
+    assert.ok(legend.gradient.includes('#e2e8f0 50%'), legend.gradient);
+    assert.ok(legend.gradient.includes('#b91c1c 100%'), legend.gradient);
+    // 범례 위치의 색은 실제 채움색과 같다(±2.5% = 25%·75% 지점)
+    assert.ok(legend.gradient.includes('#3b82f6 25%'), legend.gradient);
+    assert.ok(legend.gradient.includes('#ef4444 75%'), legend.gradient);
+    // 예전 7개 칩(배열) 형태는 남지 않는다.
+    assert.strictEqual(Array.isArray(legend), false);
+});
+
 
 test('pinContent는 등락률 모드에서 핀 위에 ▲+2.1%와 최근가를 넣는다', () => {
     const point = {

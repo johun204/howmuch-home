@@ -521,10 +521,12 @@
         const el = $('choroLegend');
         if (!el) return;
         if (isChangeView()) {
-            // 등락률 모드: 하락 파랑 ~ 0% 회색 ~ 상승 빨강 구간 범례
-            const items = P.changeLegend();
+            // 등락률 모드: 7개 구간 칩 대신 -5% ~ 0% ~ +5% 연속 그라데이션 바 하나 + 보합(0%) 칩.
+            const legend = P.changeLegend();
             el.innerHTML = `<span class="cl-title">가격변동률 · 최근 30일 vs 직전 30일</span>`
-                + items.map(item => `<span class="cl-item"><i style="background:${item.color}"></i>${escapeHtml(item.label)}</span>`).join('');
+                + `<span class="cl-scale"><i class="cl-bar" style="background:${legend.gradient}"></i>`
+                + `<span class="cl-ticks">${legend.ticks.map(tick => `<span>${escapeHtml(tick)}</span>`).join('')}</span></span>`
+                + `<span class="cl-flat"><i style="background:${legend.flat}"></i>${escapeHtml(legend.flatLabel)}</span>`;
             el.hidden = false;
             el.dataset.mode = 'change';
             updateBottomStackHeight();

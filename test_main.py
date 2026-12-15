@@ -1290,7 +1290,7 @@ def test_frontend_brand_icons_and_theme():
     assert 'href="./images/icon-180.png"' in INDEX_HTML
     assert 'content="#0f172a"' in INDEX_HTML
     assert 'images/icon-32.png' in SW_JS
-    assert 'howmuch-home-v14' in SW_JS
+    assert 'howmuch-home-v15' in SW_JS
     assert (Path(__file__).parent / 'generate_icons.py').exists()
     assert (Path(__file__).parent / 'images' / 'logo-source.png').exists()
 
@@ -1445,6 +1445,32 @@ def test_frontend_trade_view_toggle_volume_and_change_rate():
     assert 'CHANGE_PIN_THEME' in APP_JS
     assert 'P.changePinColor(' in APP_JS
     assert '가격변동률 · 최근 30일 vs 직전 30일' in APP_JS
+
+
+def test_frontend_change_rate_gradient_scale_and_compact_legend():
+    # 폴리곤 채움은 구간 칩(이산 단계)이 아니라 0%~±5% 연속 그라데이션이다.
+    scale = _js_block('function changeColorScale(', 'function changeGradientCss(', source=PURE_JS)
+    assert 'CHANGE_GRADIENT.flat' in scale
+    assert 'Math.abs(value) < 0.05' in scale
+    assert 'rampColorAt(' in scale
+    assert 'CHANGE_GRADIENT_SPAN' in PURE_JS
+    for stop in ("'#fee2e2'", "'#ef4444'", "'#b91c1c'", "'#dbeafe'", "'#3b82f6'", "'#1d4ed8'"):
+        assert stop in PURE_JS, stop
+    # 예전 7단계 버킷 상수는 사라졌다(연속 보간만 남는다).
+    assert 'CHANGE_RAMP' not in PURE_JS and 'CHANGE_RAMP' not in APP_JS
+    # 마커 핀·클러스터 몸통은 흰 글씨 가독성 때문에 선명한 3색을 그대로 쓴다.
+    assert "const CHANGE_PIN_COLOR = { up: '#ef4444', down: '#2563eb', flat: '#64748b' }" in PURE_JS
+    assert "'#3b82f6'" not in scale
+    # 간소화된 범례: 그라데이션 바 하나 + 보합(0%) 칩, 구간 칩(.cl-item)은 쓰지 않는다.
+    legend = _js_block('function renderChoroLegend(', 'function updateBottomStackHeight(', source=APP_JS)
+    assert 'cl-bar' in legend and 'cl-ticks' in legend and 'cl-flat' in legend
+    assert 'changeLegend()' in legend
+    assert '.choro-legend .cl-bar' in STYLE_CSS
+    assert '.choro-legend .cl-ticks' in STYLE_CSS
+    assert '.choro-legend .cl-flat' in STYLE_CSS
+    assert '.choro-legend[data-mode="change"]' in STYLE_CSS
+    # 그라데이션 범례도 범위 밖으로 나가지 않게 줄어들 수 있어야 한다(현위치 버튼 겹침 0).
+    assert '.choro-legend .cl-scale {' in STYLE_CSS and 'min-width: 74px' in STYLE_CSS
 
 
 def test_frontend_change_rate_copy_dash_and_marker_label():

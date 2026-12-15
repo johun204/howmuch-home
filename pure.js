@@ -1199,34 +1199,89 @@
         return rounded > 0 ? 'up' : 'down';
     }
 
-    // 등락률 히트맵: 하락 진한 파랑 ← 보합 회색 → 상승 진한 빨강 (7단계)
-    const CHANGE_RAMP = {
-        deepDown: '#1d4ed8', down: '#3b82f6', softDown: '#93c5fd',
+    // 등락률 히트맵: 보합 회색에서 ±5%까지 끊김 없이 이어지는 연속 그라데이션(구간 칩 없음).
+    //   상승: 연한 분홍 #fee2e2 → 빨강 #ef4444 → 진한 빨강 #b91c1c
+    //   하락: 연한 하늘 #dbeafe → 파랑 #3b82f6 → 진한 파랑 #1d4ed8
+    //   가운데 색이 ±2.5%에 정확히 오고, 화면에 '-'로 보이는 |pct| < 0.05(완전 0%·비교 불가)만
+    //   보합 회색을 쓴다. 그래서 ±0.1%도 회색이 아닌 연분홍·연하늘로 보인다.
+    const CHANGE_GRADIENT_SPAN = 5;          // 그라데이션이 끝(진한 색)에 닿는 등락률(%)
+    const CHANGE_GRADIENT = {
         flat: HEAT_ZERO_COLOR,
-        softUp: '#fca5a5', up: '#ef4444', deepUp: '#b91c1c',
+        up: ['#fee2e2', '#ef4444', '#b91c1c'],
+        down: ['#dbeafe', '#3b82f6', '#1d4ed8'],
     };
 
-    function changeColorScale(pct) {
-        const value = Number(pct);
-        if (!isFinite(value) || Math.abs(value) <= 0.5) return CHANGE_RAMP.flat;
-        if (value >= 5) return CHANGE_RAMP.deepUp;
-        if (value >= 2) return CHANGE_RAMP.up;
-        if (value > 0.5) return CHANGE_RAMP.softUp;
-        if (value <= -5) return CHANGE_RAMP.deepDown;
-        if (value <= -2) return CHANGE_RAMP.down;
-        return CHANGE_RAMP.softDown;
+    function hexToRgb(hex) {
+        const text = String(hex == null ? '' : hex).replace('#', '');
+        const full = text.length === 3 ? text.split('').map(ch => ch + ch).join('') : text;
+        if (full.length !== 6) return null;
+        const num = parseInt(full, 16);
+        if (!isFinite(num)) return null;
+        return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
     }
 
-    function changeLegend() {
-        return [
-            { color: CHANGE_RAMP.deepDown, label: '-5% 이하' },
-            { color: CHANGE_RAMP.down, label: '-5~-2%' },
-            { color: CHANGE_RAMP.softDown, label: '-2~-0.5%' },
-            { color: CHANGE_RAMP.flat, label: '보합' },
-            { color: CHANGE_RAMP.softUp, label: '+0.5~2%' },
-            { color: CHANGE_RAMP.up, label: '+2~5%' },
-            { color: CHANGE_RAMP.deepUp, label: '+5% 이상' },
+    function rgbToHex(rgb) {
+        const part = value => {
+            const hex = Math.max(0, Math.min(255, Math.round(value))).toString(16);
+            return hex.length < 2 ? '0' + hex : hex;
+        };
+        return '#' + part(rgb[0]) + part(rgb[1]) + part(rgb[2]);
+    }
+
+    // 두 색을 t(0~1) 비율로 섞는다(RGB 보간).
+    function mixHex(from, to, t) {
+        const a = hexToRgb(from);
+        const b = hexToRgb(to);
+        if (!a || !b) return from;
+        const k = Math.max(0, Math.min(1, Number(t) || 0));
+        return rgbToHex([
+            a[0] + (b[0] - a[0]) * k,
+            a[1] + (b[1] - a[1]) * k,
+            a[2] + (b[2] - a[2]) * k,
+        ]);
+    }
+
+    // 3색 램프에서 t(0~1) 위치의 색: 가운데 색이 정확히 t=0.5에 온다.
+    function rampColorAt(stops, t) {
+        const list = Array.isArray(stops) ? stops.filter(Boolean) : [];
+        if (!list.length) return CHANGE_GRADIENT.flat;
+        if (list.length === 1) return list[0];
+        const k = Math.max(0, Math.min(1, Number(t) || 0));
+        const scaled = k * (list.length - 1);
+        const index = Math.min(list.length - 2, Math.floor(scaled));
+        return mixHex(list[index], list[index + 1], scaled - index);
+    }
+
+    function changeColorScale(pct) {
+        const value = changeValue(pct);
+        if (value == null || Math.abs(value) < 0.05) return CHANGE_GRADIENT.flat;
+        const t = Math.min(1, Math.abs(value) / CHANGE_GRADIENT_SPAN);
+        return rampColorAt(value > 0 ? CHANGE_GRADIENT.up : CHANGE_GRADIENT.down, t);
+    }
+
+    // 범례용 한 줄 그라데이션: -5%(진한 파랑) … 0%(보합 회색) … +5%(진한 빨강).
+    // 지도 채움색과 같은 램프·같은 위치를 써서 범례와 실제 색이 어긋나지 않게 한다.
+    function changeGradientCss() {
+        const down = CHANGE_GRADIENT.down;
+        const up = CHANGE_GRADIENT.up;
+        const stops = [
+            [down[2], 0], [down[1], 25], [down[0], 49.5],
+            [CHANGE_GRADIENT.flat, 50],
+            [up[0], 50.5], [up[1], 75], [up[2], 100],
         ];
+        return 'linear-gradient(90deg, '
+            + stops.map(stop => `${stop[0]} ${stop[1]}%`).join(', ') + ')';
+    }
+
+    // 범례는 7개 구간 칩 대신 그라데이션 바 하나 + 보합(0%) 칩만 쓴다.
+    function changeLegend() {
+        return {
+            type: 'gradient',
+            gradient: changeGradientCss(),
+            flat: CHANGE_GRADIENT.flat,
+            flatLabel: '보합(0%)',
+            ticks: ['-5%', '0%', '+5%'],
+        };
     }
 
     // 마커 핀 색: 상승 빨강 / 하락 파랑 / 보합 회색
@@ -1295,7 +1350,9 @@
         dayNumber, changeWindows, changePairsForHistory,
         weightedChangePct, weightedChangeStats, shrinkChangePct, complexChangePct, regionChangePct,
         calcComplexChangePct, calcRegionChangePct, computeChangeIndex,
-        formatChangePct, changeValue, changeDirection, CHANGE_RAMP, changeColorScale, changeLegend,
+        formatChangePct, changeValue, changeDirection,
+        CHANGE_GRADIENT, CHANGE_GRADIENT_SPAN, hexToRgb, rgbToHex, mixHex, rampColorAt,
+        changeColorScale, changeGradientCss, changeLegend,
         CHANGE_PIN_COLOR, changePinColor,
         pinTier, clusterTier, buildLastUpdatedStatus,
         TYPE_ORDER, typeOrder, placeKeywordScore, placeScore, searchPlaces, searchEverything,
