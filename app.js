@@ -327,10 +327,12 @@
         }
     }
 
+    // 카카오 레벨은 작을수록 확대다. 멀리서(레벨 큼)는 색을 진하게, 확대할수록 옅게 해서
+    // 개별 핀 화면으로 넘어갈 때 색이 갑자기 사라지지 않게 한다.
     function choroFadeFactor(level) {
-        if (level <= DONG_MAX_LEVEL) return 1;
-        if (level >= MARKER_MAX_LEVEL) return 0;
-        return 1 - (level - DONG_MAX_LEVEL) / (DONG_MAX_LEVEL - MARKER_MAX_LEVEL);
+        if (level >= DONG_MAX_LEVEL) return 1;
+        if (level <= MARKER_MAX_LEVEL) return 0;
+        return (level - MARKER_MAX_LEVEL) / (DONG_MAX_LEVEL - MARKER_MAX_LEVEL);
     }
 
     function updateChoropleth() {
@@ -1417,6 +1419,7 @@
         });
         map.setMinLevel(1);
         map.setMaxLevel(12);
+        map.addControl(new kakao.maps.ZoomControl(), kakao.maps.ControlPosition.RIGHT);
 
         bindEvents();
 
