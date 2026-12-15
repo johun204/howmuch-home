@@ -480,6 +480,10 @@
         if (!stack) return;
         const height = stack.offsetHeight || 0;
         document.body.style.setProperty('--bottom-stack-height', `${height}px`);
+        // 범례가 펼쳐진 동안에는 하단 중앙 업데이트 배지를 범례 위로 올린다(글자 겹침 방지).
+        const legend = $('choroLegend');
+        const lift = (legend && !legend.hidden && !legendCollapsed) ? (legend.offsetHeight || 0) + 6 : 0;
+        document.body.style.setProperty('--badge-lift', `${lift}px`);
     }
 
     // 범례 접기/펄치기: 접으면 '범례' 칩만 남고, 펄치면 가로로 스르륵 열린다(상태는 저장).

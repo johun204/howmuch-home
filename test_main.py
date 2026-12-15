@@ -1517,7 +1517,9 @@ def test_frontend_ranking_hides_gyeonggi_tab_in_permit_mode():
 def test_frontend_update_badge_is_bottom_center():
     # 업데이트 배지는 화면 하단 중앙, 범례는 좌측 최하단으로 분리한다
     css = STYLE_CSS.split('.last-updated {')[1].split('}')[0]
-    assert 'bottom: 16px' in css and 'left: 50%' in css and 'translateX(-50%)' in css
+    assert 'bottom: calc(16px + var(--badge-lift, 0px))' in css   # 기본 16px, 범례 펼침 시 범례 위로
+    assert 'left: 50%' in css and 'translateX(-50%)' in css
+    assert '--badge-lift' in APP_JS
     assert 'translateX(-50%)' in STYLE_CSS.split('.last-updated.show {')[1].split('}')[0]
     assert 'translateX(-50%)' in STYLE_CSS.split('.last-updated.fading {')[1].split('}')[0]
     stack_css = STYLE_CSS.split('.map-status {')[1].split('}')[0]
