@@ -313,6 +313,8 @@ def save_data(path, data, extra=None, meta=None):
     표시할 수 있게 하기 위해서다.
     """
     meta = dict(meta or {})
+    # 이번 실행에서 값이 없는(None) 메타는 기존 파일 값을 덮어쓰지 않는다.
+    extra = {key: value for key, value in (extra or {}).items() if value is not None}
     existing = _load_existing_output(path)
     existing_data = existing.get('data') or []
     now_text = _now_kst_text()
