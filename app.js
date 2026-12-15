@@ -1377,8 +1377,10 @@
             map.panTo(new kakao.maps.LatLng(feature.centroid[0], feature.centroid[1]), { animate: true });
         } else {
             const point = new kakao.maps.LatLng(feature.centroid[0], feature.centroid[1]);
-            // 검색 이동도 같은 느낌: 클릭 지점 앵커로 220ms 줌인 후 중심으로 정렬
-            map.setLevel(markerMaxLevel(), { anchor: point, animate: { duration: 220 } });
+            // 레벨을 먼저 확정하고(애니메이션 없이) 목표 지점으로 팬한다.
+            // 두 동작을 동시에 애니메이션하면 서로 엇갈려 엉뚱한 곳에 내려놓는다
+            // (예: 레벨 4에서 레벨 5로 줌아웃하며 다른 구로 이동).
+            map.setLevel(markerMaxLevel());
             map.panTo(point, { animate: true });
         }
         updateLayers();

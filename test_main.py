@@ -960,6 +960,10 @@ def test_frontend_marker_threshold_branches_on_viewport_width():
     # 폰 회전·창 크기 변경으로 임계가 바뀌면 다시 칠한다.
     assert 'bindMarkerBreakpointResize()' in APP_JS
     assert '=== appliedMarkerMaxLevel' in APP_JS
+    # 검색 이동은 레벨을 먼저 확정한 뒤 팬한다(줌·팬 애니메이션이 엇갈리면 엉뚱한 곳에 내려놓는다).
+    move = _js_block('function moveToArea(', 'function newestDateForKey(')
+    assert 'map.setLevel(markerMaxLevel());' in move
+    assert 'map.panTo(point, { animate: true });' in move
 
 
 def test_frontend_detail_card_is_fixed_and_closable():
