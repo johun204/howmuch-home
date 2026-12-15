@@ -221,12 +221,13 @@ button:focus-visible,
 .search-more:hover { background: var(--emerald-50); }
 .search-empty { padding: 20px 16px; color: var(--muted); font-size: 13px; text-align: center; }
 
-/* 상세 카드 '비슷한 평형 묶기' 토글 */
+/* 상세 카드 '비슷한 평형 묶기' 토글 (평형 칩과 별도 줄) */
+.area-cluster-row { display: flex; margin-top: 8px; }
 .area-cluster-toggle {
-    flex: 0 0 100%; margin: 0 0 4px; padding: 6px 10px;
+    flex: 0 0 auto; margin: 0; padding: 6px 10px;
     border: 1px solid var(--line-strong); border-radius: var(--radius);
     background: var(--surface-2); color: var(--muted); font-size: 11px; font-weight: 800;
-    cursor: pointer; letter-spacing: -0.01em;
+    cursor: pointer; letter-spacing: -0.01em; white-space: nowrap;
 }
 .area-cluster-toggle.on {
     background: var(--emerald-50); border-color: #a7f3d0; color: var(--emerald-700);
@@ -645,8 +646,9 @@ button:focus-visible,
 .ds-empty { padding: 6px 0; text-align: center; color: var(--muted); font-size: 12.5px; }
 
 /* 상세 카드: 면적(평형) 탭 */
+.detail-area-block { margin: 12px 0 2px; }
 .detail-area-chips {
-    display: flex; gap: 6px; margin: 12px 0 2px; overflow-x: auto;
+    display: flex; gap: 6px; margin: 0; overflow-x: auto; max-width: 100%;
     scrollbar-width: none; padding-bottom: 2px;
 }
 .detail-area-chips::-webkit-scrollbar { display: none; }

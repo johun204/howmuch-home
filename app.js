@@ -1660,7 +1660,12 @@
         }).join('');
         const toggle = `<button type="button" class="area-cluster-toggle${clusterAreasOn ? ' on' : ''}" id="clusterToggle" aria-pressed="${clusterAreasOn ? 'true' : 'false'}" title="3㎡ 이내 면적을 하나의 평형대로 묶거나 풉니다">`
             + `비슷한 평형 묶기 ${clusterAreasOn ? 'ON' : 'OFF'}</button>`;
-        return `<div class="detail-area-chips" role="group" aria-label="전용면적 필터">${toggle}${html}</div>`;
+        // 평형 칩은 요약 카드 바로 아래 첫 줄에 바로 보이게 두고, 묶기 토글은 그 아래 별도 줄에 둔다.
+        // (토글을 같은 가로 스크롤 줄에 넣으면 100% 폭을 차지해 칩이 화면 밖으로 밀린다)
+        return `<div class="detail-area-block">`
+            + `<div class="detail-area-chips" role="group" aria-label="전용면적 필터">${html}</div>`
+            + `<div class="area-cluster-row">${toggle}</div>`
+            + `</div>`;
     }
 
     function buildCombinedHistorySection(trade, permit) {

@@ -1208,6 +1208,10 @@ def test_frontend_detail_has_summary_and_area_tabs():
     chips = _js_block('function buildAreaChips(', 'function buildCombinedHistorySection(')
     assert 'data-area' in chips
     assert 'detail-area-chips' in chips
+    # 평형 칩은 가로 스크롤 줄에만, '묶기' 토글은 별도 줄(area-cluster-row)에 둔다
+    assert '<div class="detail-area-chips" role="group" aria-label="전용면적 필터">${html}</div>' in chips
+    assert 'area-cluster-row' in chips and '.area-cluster-row' in STYLE_CSS
+    assert 'flex: 0 0 100%' not in _js_block('.area-cluster-toggle {', '.area-cluster-toggle.on {', source=STYLE_CSS)
     assert 'function setDetailArea(' in APP_JS
     assert 'P.filterHistoryByArea(' in APP_JS
     assert 'P.filterHistoryByAreaGroup(' in APP_JS
@@ -1240,7 +1244,7 @@ def test_frontend_brand_icons_and_theme():
     assert 'href="./images/icon-180.png"' in INDEX_HTML
     assert 'content="#0f172a"' in INDEX_HTML
     assert 'images/icon-32.png' in SW_JS
-    assert 'howmuch-home-v7' in SW_JS
+    assert 'howmuch-home-v8' in SW_JS
     assert (Path(__file__).parent / 'generate_icons.py').exists()
     assert (Path(__file__).parent / 'images' / 'logo-source.png').exists()
 
