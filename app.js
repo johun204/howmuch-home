@@ -1046,6 +1046,11 @@
             }
         }
         currentMode = mode;
+        // 허가 모드로 바뀌면 금액·등각률 정렬을 쓸 수 없다: 거래량순 내림차순으로 되돌린다.
+        if (mode === 'permit') {
+            rankSort = 'volume';
+            rankDir = 'desc';
+        }
         $('modeTrade').classList.toggle('active', mode === 'trade');
         $('modePermit').classList.toggle('active', mode === 'permit');
         $('modeTrade').setAttribute('aria-pressed', mode === 'trade' ? 'true' : 'false');
