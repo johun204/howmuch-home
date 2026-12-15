@@ -242,6 +242,9 @@ button { font-family: inherit; }
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
 }
 .notice-banner[hidden] { display: none; }
+/* 배너가 있을 때는 순위 버튼/패널을 그 아래로 내린다(겹치면 닫기 버튼을 누를 수 없다) */
+body.has-notice .ranking-trigger-btn { top: 167px; }
+body.has-notice .ranking-panel { top: 167px; max-height: 56vh; }
 
 /* --- 안내 토스트 --- */
 .toast {

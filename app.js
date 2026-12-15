@@ -1309,6 +1309,8 @@
         }
         el.hidden = messages.length === 0;
         el.textContent = messages.join(' ');
+        // 배너가 떠 있는 동안에는 순위 버튼/패널을 배너 아래로 내려 겹치지 않게 한다.
+        document.body.classList.toggle('has-notice', messages.length > 0);
     }
 
     // -------------------- 위치 -------------------- //
