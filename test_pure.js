@@ -247,7 +247,7 @@ test('computeHeatBreaks/choroColorScale는 5단계 히트맵 색을 만든다', 
     assert.strictEqual(P.choroColorScale(6, breaks), '#ef4444');
     assert.strictEqual(P.choroColorScale(60, breaks), '#ef4444');
     // 허가 모드는 같은 5단계를 인디고 계열로 구분한다
-    assert.strictEqual(P.choroColorScale(6, breaks, 'permit'), '#312e81');
+    assert.strictEqual(P.choroColorScale(6, breaks, 'permit'), '#1e1b4b');
     assert.strictEqual(P.choroColorScale(1, breaks, 'permit'), '#c7d2fe');
 });
 
@@ -264,7 +264,7 @@ test('choroLegend는 0건 + 5단계 구간 문구를 만든다', () => {
     assert.deepStrictEqual(items.map(i => i.label), ['0건', '1~2건', '3건', '4건', '5건', '6건 이상']);
     assert.deepStrictEqual(items.map(i => i.color), ['#e2e8f0', '#bae6fd', '#34d399', '#fbbf24', '#f97316', '#ef4444']);
     const permit = P.choroLegend('permit', [2, 3, 4, 5]);
-    assert.strictEqual(permit[5].color, '#312e81');
+    assert.strictEqual(permit[5].color, '#1e1b4b');
 });
 
 test('pinTier/clusterTier는 건수에 따라 등급을 준다', () => {

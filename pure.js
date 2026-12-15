@@ -538,7 +538,7 @@
     const HEAT_ZERO_COLOR = '#e2e8f0';
     const HEAT_RAMP = {
         trade: ['#bae6fd', '#34d399', '#fbbf24', '#f97316', '#ef4444'],
-        permit: ['#c7d2fe', '#818cf8', '#6366f1', '#4338ca', '#312e81'],
+        permit: ['#c7d2fe', '#818cf8', '#4f46e5', '#312e81', '#1e1b4b'],
     };
 
     function heatRamp(mode) {

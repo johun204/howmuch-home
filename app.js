@@ -295,6 +295,7 @@
 
     function ensurePolygons(feature) {
         if (feature.polygons.length) return feature.polygons;
+        // 동(3) > 시군구(2): 서울-경기 맞닿은 면에서 동 경계선이 위로 보이게 한다.
         const zIndex = feature.kind === 'dong' ? 3 : 2;
         feature.polygons = feature.rings.map(ring => {
             const polygon = new kakao.maps.Polygon({
@@ -303,6 +304,7 @@
                 strokeWeight: 2, strokeColor: '#ffffff', strokeOpacity: 0.9, strokeStyle: 'solid',
                 fillColor: '#dfe6e9', fillOpacity: CHORO_MIN_FILL_OPACITY, zIndex,
             });
+            polygon.setZIndex(zIndex);
             kakao.maps.event.addListener(polygon, 'mouseover', () => hoverFeature(feature, true));
             kakao.maps.event.addListener(polygon, 'mouseout', () => hoverFeature(feature, false));
             kakao.maps.event.addListener(polygon, 'click', () => zoomToFeature(feature));
