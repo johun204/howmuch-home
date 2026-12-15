@@ -57,10 +57,14 @@ button:focus-visible,
     width: 20px; height: 20px; fill: currentColor; display: block;
 }
 
-/* --- 0. 모드 전환 (실거래가 / 토지거래허가) --- */
-.mode-toggle {
+/* --- 0. 상단 바: 순위 버튼(좌) + 모드 전환(실거래가 / 토지거래허가) --- */
+.top-bar {
     position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
-    z-index: var(--z-ui); width: min(92vw, 420px); height: 44px;
+    z-index: var(--z-ui); width: min(94vw, 470px);
+    display: flex; align-items: center; gap: 8px;
+}
+.mode-toggle {
+    flex: 1 1 auto; min-width: 0; height: 44px;
     display: flex; gap: 4px; padding: 4px; box-sizing: border-box;
     background: rgba(255, 255, 255, 0.96);
     border: 1px solid var(--line);
@@ -241,11 +245,10 @@ button:focus-visible,
     .search-trigger-btn svg { width: 18px; height: 18px; }
 }
 
-/* --- 2. 순위 버튼 (상단 버튼 아래, 왼쪽) --- */
+/* --- 2. 순위 버튼: 상단 바 왼쪽에서 모드 탭과 나란히(찌그러지지 않게 고정 크기) --- */
 .ranking-trigger-btn {
-    position: absolute; top: 124px; left: 14px; z-index: var(--z-ui);
-    background: var(--surface); width: 46px; height: 46px; border-radius: 16px;
-    border: 1px solid var(--line);
+    flex: 0 0 auto; width: 44px; height: 44px; border-radius: 14px;
+    background: var(--surface); border: 1px solid var(--line);
     box-shadow: var(--shadow-md);
     cursor: pointer; color: var(--amber-500);
     display: flex; align-items: center; justify-content: center;
@@ -270,6 +273,7 @@ button:focus-visible,
     display: flex; align-items: stretch;
     border-bottom: 1px solid var(--line);
     background: var(--surface);
+    flex: 0 0 auto;   /* 세로 플렉스 안에서 탭 바가 늘어나거나 눌리지 않게 */
 }
 .ranking-tab {
     flex: 1; padding: 13px 0; text-align: center; font-size: 13.5px; font-weight: 800;
@@ -291,6 +295,7 @@ button:focus-visible,
     display: flex; gap: 6px; padding: 10px 12px;
     border-bottom: 1px solid var(--line); background: var(--surface);
     overflow-x: auto; scrollbar-width: none;
+    flex-shrink: 0;   /* 세로 플렉스(패널)에서 높이가 눌려 글자가 잘리지 않게 */
 }
 .ranking-sort::-webkit-scrollbar { display: none; }
 .rank-sort-btn {
@@ -298,6 +303,8 @@ button:focus-visible,
     border: 1px solid var(--line-strong); background: var(--surface);
     color: var(--muted); border-radius: 999px; padding: 6px 5px;
     font-size: 11.5px; font-weight: 700; cursor: pointer; white-space: nowrap;
+    display: inline-flex; align-items: center; justify-content: center;
+    min-height: 30px; line-height: 1.25;
     transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 .rank-sort-btn:hover { background: var(--surface-2); color: var(--ink-2); }
@@ -355,13 +362,25 @@ button:focus-visible,
 }
 
 /* --- 4. 하단 요소 --- */
-/* 지도 좌하단: 색상 범례(상시) + 업데이트 배지(잠깐)를 한 열로 쌓아 겹치지 않게 한다.
+/* 지도 좌측 최하단: 한 줄로 펼쳤다 접는 색상 범례(+ 접기 칩).
    패널·팝오버(--z-popover 1100)·상세(--z-detail 1200)보다 아래에 깔린다. */
 .map-status {
-    position: absolute; bottom: 22px; left: 14px; z-index: 900;
-    display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
-    max-width: min(74vw, 420px); pointer-events: none;
+    position: absolute; bottom: 10px; left: 10px; z-index: 900;
+    display: flex; flex-direction: row; align-items: flex-end; gap: 6px;
+    max-width: calc(100vw - 20px); pointer-events: none;
 }
+/* 범례를 옆으로 접었다 폈다 하는 칩(◀ 접기 / ▶ 펼치기) */
+.legend-toggle {
+    flex: 0 0 auto; pointer-events: auto; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 4px; height: 26px;
+    padding: 0 10px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.94); border: 1px solid var(--line);
+    color: var(--ink-2); font-size: 10.5px; font-weight: 800; letter-spacing: -0.01em;
+    box-shadow: var(--shadow-sm); backdrop-filter: blur(6px);
+    transition: background 0.16s ease, color 0.16s ease;
+}
+.legend-toggle:hover { background: #fff; color: var(--ink); }
+.legend-toggle .lt-arrow { font-size: 9px; color: var(--muted-2); line-height: 1; }
 .choro-legend {
     display: flex; flex-wrap: wrap; align-items: center; gap: 3px 9px;
     background: rgba(255, 255, 255, 0.94);
@@ -369,9 +388,15 @@ button:focus-visible,
     font-size: 10.5px; font-weight: 700; color: var(--ink-2);
     border: 1px solid var(--line);
     backdrop-filter: blur(6px); box-shadow: var(--shadow-sm);
-    max-width: 100%;
+    max-width: min(74vw, 360px); overflow: hidden; pointer-events: auto;
+    /* 접힘/펼침이 가로로 스르륵 이어지게 폭을 전환한다. */
+    transition: max-width 0.26s ease, opacity 0.18s ease, padding 0.26s ease;
 }
 .choro-legend[hidden] { display: none; }
+/* 접힌 상태: 칩만 남기고 범례는 폭 0으로 접힌다. */
+.map-status.legend-collapsed .choro-legend {
+    max-width: 0; padding-left: 0; padding-right: 0; border-width: 0; opacity: 0;
+}
 .choro-legend .cl-title {
     flex: 0 0 100%; font-size: 10px; font-weight: 800; color: var(--muted);
     letter-spacing: -0.01em;
@@ -381,8 +406,9 @@ button:focus-visible,
     width: 10px; height: 10px; border-radius: 3px; display: inline-block;
     box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.10);
 }
-/* 업데이트 배지는 잠깐 나타났다가 서서히 사라진다(범례는 상시 표시). */
+/* 업데이트 배지는 화면 하단 중앙에 잠깐 나타났다가 서서히 사라진다(범례는 좌측 최하단 상시). */
 .last-updated {
+    position: absolute; bottom: 16px; left: 50%; z-index: 900;
     background: rgba(255, 255, 255, 0.94);
     padding: 7px 12px; border-radius: 999px;
     font-size: 11.5px; color: var(--ink-2); font-weight: 700;
@@ -390,12 +416,12 @@ button:focus-visible,
     backdrop-filter: blur(6px);
     box-shadow: var(--shadow-sm); pointer-events: none;
     display: flex; flex-direction: column; gap: 2px;
-    max-width: 100%;
-    opacity: 0; transform: translateY(4px);
+    max-width: min(88vw, 420px); text-align: center;
+    opacity: 0; transform: translateX(-50%) translateY(4px);
     transition: opacity 0.3s ease, transform 0.3s ease;
 }
-.last-updated.show { opacity: 1; transform: none; }
-.last-updated.fading { opacity: 0; transform: translateY(4px); }
+.last-updated.show { opacity: 1; transform: translateX(-50%); }
+.last-updated.fading { opacity: 0; transform: translateX(-50%) translateY(4px); }
 .last-updated .lu-main { display: block; }
 .last-updated .lu-sub { display: block; font-size: 10.5px; font-weight: 600; color: var(--muted); }
 .last-updated.lu-warn { background: rgba(255, 251, 235, 0.97); color: #92400e; border-color: #fde68a; }
@@ -412,7 +438,6 @@ button:focus-visible,
 }
 .notice-banner[hidden] { display: none; }
 /* 안내 배너가 떠 있으면 그 높이(--notice-offset)만큼 아래 요소를 내려 겹치지 않게 한다 */
-.ranking-trigger-btn { top: calc(124px + var(--notice-offset, 0px)); }
 .ranking-panel { top: calc(124px + var(--notice-offset, 0px)); max-height: calc(62vh - var(--notice-offset, 0px)); }
 .search-results, .price-panel { top: calc(56px + var(--notice-offset, 0px)); }
 
@@ -446,6 +471,24 @@ button:focus-visible,
     transition: transform 0.16s ease, box-shadow 0.16s ease;
 }
 .gps-btn:hover { transform: translateY(-1px); box-shadow: var(--shadow-lg); color: var(--emerald-700); }
+
+/* 지도 확대·축소: 우측 하단 현위치 버튼 바로 위에 세로로 쌓는다.
+   현위치 버튼(bottom 24px + 높이 46px = 위쪽 끝 70px)보다 8px 위에서 시작한다. */
+.map-zoom {
+    position: absolute; right: 16px; bottom: 78px; z-index: var(--z-ui);
+    display: flex; flex-direction: column; width: 46px;
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 16px; box-shadow: var(--shadow-md); overflow: hidden;
+}
+.map-zoom-btn {
+    width: 100%; height: 42px; border: none; background: var(--surface);
+    color: var(--ink-2); font-size: 21px; font-weight: 800; line-height: 1;
+    cursor: pointer; display: flex; align-items: center; justify-content: center;
+    transition: background 0.14s ease, color 0.14s ease;
+}
+.map-zoom-btn:hover:not(:disabled) { background: var(--surface-2); color: var(--emerald-700); }
+.map-zoom-btn:disabled { color: var(--muted-2); cursor: default; opacity: 0.55; }
+.map-zoom-split { display: block; height: 1px; background: var(--line); margin: 0 7px; }
 
 /* --- 지도 위 라벨/클러스터 (카카오맵 CustomOverlay) --- */
 .area-label {
@@ -565,7 +608,6 @@ button:focus-visible,
         left: 16px; right: auto; transform: none;
         width: 400px; max-width: 400px; top: 128px; bottom: 24px; max-height: none;
     }
-    .ranking-trigger-btn { left: 16px; }
 }
 
 /* 상세 카드: 최근 실거래 요약 */

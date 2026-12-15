@@ -1020,11 +1020,25 @@ def test_frontend_permit_mode_marks_gyeonggi_as_not_provided():
     assert '.map-permit-seoul-only .area-label.gyeonggi' in STYLE_CSS
 
 
-def test_frontend_district_detail_pages_by_20():
-    # P2-3: 구 상세는 20개 단위 더보기
-    body = _js_block('function renderDistrictDetail(', '// -------------------- 상세 카드')
-    assert 'currentDistrictLimit += 20' in body
-    assert '20개 더보기' in body
+def test_frontend_ranking_is_infinite_scroll_by_50():
+    # 더보기 버튼 없이, 스크롤이 바닥 120px 이내에 닿으면 50개씩 이어 붙인다(전체·서울·경기·구 상세 공통).
+    assert 'const RANK_PAGE = 50' in APP_JS
+    assert 'const RANK_LOAD_MORE_OFFSET = 120' in APP_JS
+    ranking = _js_block('// 무한 스크롤: 처음 50개', '// -------------------- 상세 카드')
+    assert 'function buildRankingRows(' in ranking
+    assert 'function appendRankRows(' in ranking
+    assert 'function loadMoreRankRows(' in ranking
+    assert 'function onRankingScroll(' in ranking
+    assert 'scrollHeight - RANK_LOAD_MORE_OFFSET' in ranking
+    # 처음 50개를 그린 뒤 스크롤로만 늘어난다(누르는 더보기 없음)
+    assert 'RANK_PAGE' in ranking.split('function appendRankRows(')[1].split('function loadMoreRankRows(')[0]
+    assert '더보기' not in ranking
+    # 무한 스크롤 목록에는 더보기 버튼이 없다(빈 상태의 '금액 필터 초기화' 버튼 하나만 남는다)
+    assert ranking.count('load-more-btn') == 1
+    assert "addEventListener('scroll', onRankingScroll" in APP_JS
+    assert 'currentRankLimit' not in APP_JS and 'currentDistrictLimit' not in APP_JS
+    # 구 상세는 모두 그렸을 때만 '전체 N곳'으로 끝을 알린다
+    assert '전체 ${rankRowCache.rows.length}곳' in APP_JS
 
 
 def test_frontend_price_filter_applies_to_trade_records_only():
@@ -1079,8 +1093,8 @@ def test_frontend_ranking_shows_empty_state_for_price_filter():
 def test_frontend_ranking_tabs_use_data_attributes():
     # P2-10: 인덱스 기반 탭 토글 제거
     assert 'data-tab="overall"' in INDEX_HTML
-    body = _js_block('function switchRankingTab(', 'function toggleRankingPanel(')
-    assert 'tab.dataset.tab === tabName' in body
+    body = _js_block('function syncRankingTabsUi(', 'function toggleRankingPanel(')
+    assert 'tab.dataset.tab === currentTab' in body
     assert "querySelectorAll('.ranking-tab')[0]" not in APP_JS
 
 
@@ -1226,7 +1240,7 @@ def test_frontend_brand_icons_and_theme():
     assert 'href="./images/icon-180.png"' in INDEX_HTML
     assert 'content="#0f172a"' in INDEX_HTML
     assert 'images/icon-32.png' in SW_JS
-    assert 'howmuch-home-v6' in SW_JS
+    assert 'howmuch-home-v7' in SW_JS
     assert (Path(__file__).parent / 'generate_icons.py').exists()
     assert (Path(__file__).parent / 'images' / 'logo-source.png').exists()
 
@@ -1457,6 +1471,119 @@ def test_frontend_update_badge_is_temporary_legend_persistent():
     assert 'el.hidden = false' in legend
     assert 'el.hidden = true' not in legend
     assert '.last-updated.show' in STYLE_CSS and '.last-updated.fading' in STYLE_CSS
+
+
+# ==================== 모바일 UI 개편(2026-12-15 요청 9건) ==================== #
+def test_frontend_rank_sort_buttons_do_not_clip_on_mobile():
+    # 세로 플렉스(패널) 안에서 정렬 바가 눌려 글자가 버튼 밖으로 나가던 문제
+    sort_css = STYLE_CSS.split('.ranking-sort {')[1].split('}')[0]
+    assert 'flex-shrink: 0' in sort_css
+    btn_css = STYLE_CSS.split('.rank-sort-btn {')[1].split('}')[0]
+    for snippet in ('display: inline-flex', 'align-items: center', 'justify-content: center',
+                    'min-height: 30px', 'line-height: 1.25', 'white-space: nowrap'):
+        assert snippet in btn_css
+    # 탭 바도 눌리지 않게 고정한다
+    header_css = STYLE_CSS.split('.ranking-header {')[1].split('}')[0]
+    assert 'flex: 0 0 auto' in header_css
+
+
+def test_frontend_ranking_button_sits_left_of_mode_tabs():
+    # 좌측 중간에 떠 있던 순위 버튼을 상단 '실거래가 | 토지거래허가' 탭 바 왼쪽으로 옮긴다
+    assert 'class="top-bar"' in INDEX_HTML
+    top_bar = INDEX_HTML.split('class="top-bar"')[1].split('<div class="ranking-panel"')[0]
+    assert 'id="rankingTrigger"' in top_bar and 'id="modeToggle"' in top_bar
+    assert top_bar.index('id="rankingTrigger"') < top_bar.index('id="modeToggle"')
+    bar_css = STYLE_CSS.split('.top-bar {')[1].split('}')[0]
+    assert 'display: flex' in bar_css and 'gap: 8px' in bar_css
+    trigger_css = STYLE_CSS.split('.ranking-trigger-btn {')[1].split('}')[0]
+    assert 'position: absolute' not in trigger_css
+    assert 'flex: 0 0 auto' in trigger_css
+    # 모드 탭은 남은 폭을 채워 390px에서도 두 버튼이 유지된다
+    mode_css = STYLE_CSS.split('.mode-toggle {')[1].split('}')[0]
+    assert 'flex: 1 1 auto' in mode_css and 'position: absolute' not in mode_css
+
+
+def test_frontend_ranking_hides_gyeonggi_tab_in_permit_mode():
+    # 허가 데이터는 서울 25개 구만 있다: 경기도 탭을 숨기고, 보고 있었다면 전체 순위로 되돌린다
+    assert 'function updateRankingTabsForMode(' in APP_JS
+    assert "gyeonggiTab.style.display = hide ? 'none' : ''" in APP_JS
+    mode = _js_block('async function setMode(', '// -------------------- 금액 필터')
+    assert 'updateRankingTabsForMode()' in mode
+    assert "currentMode === 'permit' && currentTab === 'district2'" in APP_JS
+    render = _js_block('function renderRankingContent(', 'function rankValueHtml(') if False else APP_JS
+    assert '.ranking-tab[data-tab="district2"]' in APP_JS
+
+
+def test_frontend_update_badge_is_bottom_center():
+    # 업데이트 배지는 화면 하단 중앙, 범례는 좌측 최하단으로 분리한다
+    css = STYLE_CSS.split('.last-updated {')[1].split('}')[0]
+    assert 'bottom: 16px' in css and 'left: 50%' in css and 'translateX(-50%)' in css
+    assert 'translateX(-50%)' in STYLE_CSS.split('.last-updated.show {')[1].split('}')[0]
+    assert 'translateX(-50%)' in STYLE_CSS.split('.last-updated.fading {')[1].split('}')[0]
+    stack_css = STYLE_CSS.split('.map-status {')[1].split('}')[0]
+    assert 'left: 10px' in stack_css and 'bottom: 10px' in stack_css
+    # 배지는 범례 스택에서 빠져 독립 배치된다
+    assert '<div id="last-updated" class="last-updated"></div>' in INDEX_HTML
+    status_inner = INDEX_HTML.split('<div id="mapStatus" class="map-status">')[1].split('\n\n')[0]
+    assert 'last-updated' not in status_inner
+    # 4초 표시 후 페이드아웃 동작은 그대로
+    assert 'BADGE_SHOW_MS' in APP_JS and 'function showUpdateBadge(' in APP_JS
+
+
+def test_frontend_legend_collapses_sideways_at_bottom_left():
+    assert 'id="legendToggle"' in INDEX_HTML
+    assert 'aria-controls="choroLegend"' in INDEX_HTML
+    assert 'function applyLegendCollapsed(' in APP_JS
+    collapsed_css = STYLE_CSS.split('.map-status.legend-collapsed .choro-legend {')[1].split('}')[0]
+    assert 'max-width: 0' in collapsed_css
+    legend_css = STYLE_CSS.split('.choro-legend {')[1].split('}')[0]
+    assert 'transition: max-width' in legend_css
+    assert "arrow.textContent = legendCollapsed ? '▶' : '◀'" in APP_JS
+    assert "addEventListener('click', () => applyLegendCollapsed(!legendCollapsed, { persist: true }))" in APP_JS
+    # 접힘 상태는 저장·복원한다
+    assert 'legendCollapsed' in _js_block('function saveState(', 'function loadSavedState(')
+    assert 'applyLegendCollapsed(saved' in APP_JS
+
+
+def test_frontend_zoom_control_sits_above_gps_button():
+    # 우측 상단 기본 컨트롤 대신, 우측 하단 현위치 버튼 바로 위에 + / - 를 둔다
+    assert 'id="zoomIn"' in INDEX_HTML and 'id="zoomOut"' in INDEX_HTML
+    assert 'kakao.maps.ZoomControl' not in APP_JS
+    assert 'ControlPosition' not in APP_JS
+    assert 'function zoomBy(' in APP_JS and 'function updateZoomButtons(' in APP_JS
+    assert "addListener(map, 'zoom_changed', updateZoomButtons)" in APP_JS
+    zoom_css = STYLE_CSS.split('.map-zoom {')[1].split('}')[0]
+    gps_css = STYLE_CSS.split('.gps-btn {')[1].split('}')[0]
+    assert 'right: 16px' in zoom_css
+    assert 'bottom: 24px' in gps_css and 'height: 46px' in gps_css
+    zoom_bottom = int(zoom_css.split('bottom: ')[1].split('px')[0])
+    assert zoom_bottom >= 24 + 46, '현위치 버튼 위쪽 끝(70px)보다 위에서 시작해야 겹치지 않는다'
+    assert 'width: 46px' in zoom_css
+
+
+def test_frontend_area_labels_show_across_choropleth_levels():
+    # 마커가 없는 코로플레스 축척 전체에서 지역명+건수를 함께 보여준다
+    assert 'const DONG_MAX_LEVEL = 7' in APP_JS
+    assert 'const DONG_NAME_MAX_LEVEL = 7' in APP_JS
+    assert 'const DONG_COUNT_MAX_LEVEL = 7' in APP_JS
+    assert 'const SIGUNGU_NAME_MAX_LEVEL = 12' in APP_JS
+    assert 'const SIGUNGU_COUNT_MAX_LEVEL = 12' in APP_JS
+    layers = _js_block('function updateLayers(', '// -------------------- 데이터')
+    assert 'map-hide-dong-name' in layers and 'map-hide-dong-count' in layers
+    # 0건 동은 기존대로 연회색 이름만 남긴다
+    assert "count > 0 ? 'count' : 'zero'" in APP_JS
+    assert '.area-label.dong.zero .area-name' in STYLE_CSS
+
+
+def test_frontend_detail_summary_follows_selected_area():
+    # 평형 탭을 고르면 요약(최근가·거래일/층/면적·평당가·등락·기간 최고/최저)이 그 평형 기준으로 다시 계산된다
+    summary = _js_block('function buildDetailSummary(', '// 전용면적(평형)별 필터 탭')
+    assert 'const history = historyForDetail(trade)' in summary
+    assert 'P.summarizeTrades(history)' in summary
+    assert '직전 동일 평형 대비' in summary
+    assert 'data-area-scope' in summary
+    assert '기준' in summary
+    assert 'function setDetailArea(' in APP_JS
 
 
 if __name__ == "__main__":

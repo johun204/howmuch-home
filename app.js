@@ -16,10 +16,12 @@
     const INITIAL_LEVEL = 8;
     const MARKER_MAX_LEVEL = 4;        // 이 레벨 이하에서 개별 핀/클러스터
     const DONG_MAX_LEVEL = 7;          // 이 레벨 이하에서 서울은 동 경계
-    const DONG_NAME_MAX_LEVEL = 6;
-    const DONG_COUNT_MAX_LEVEL = 5;
-    const SIGUNGU_COUNT_MAX_LEVEL = 9;
-    const SIGUNGU_NAME_MAX_LEVEL = 11;
+    // 라벨 임계치: 마커가 나오지 않는 코로플레스 축척 전체에서 이름+건수를 함께 보여준다.
+    // (동은 레벨 5~7, 시군구는 레벨 8~12 전부 → 중간 축척(레벨 6~7)에서 이름만 사라지던 문제 해결)
+    const DONG_NAME_MAX_LEVEL = 7;
+    const DONG_COUNT_MAX_LEVEL = 7;
+    const SIGUNGU_COUNT_MAX_LEVEL = 12;
+    const SIGUNGU_NAME_MAX_LEVEL = 12;
     const VIEWPORT_BUFFER_RATIO = 0.5;
     const TOAST_DURATION_MS = 10000;
     const CHORO_BASE_FILL_OPACITY = 0.42;
@@ -84,13 +86,12 @@
 
     let currentTab = 'overall';
     let rankSort = 'count';
-    let currentRankLimit = 10;
-    let currentDistrictLimit = 20;
     let selectedDistrict = null;
     let detailKey = null;
     let searchLimit = SEARCH_PAGE;
     let areaMin = null;   // 면적(전용㎡) 필터: 금액 필터와 같은 패턴
     let areaMax = null;
+    let legendCollapsed = false;   // 히트맵 범례를 옆으로 접었는지(기본 펼침, localStorage 저장)
 
     // -------------------- 유틸 -------------------- //
     function $(id) { return document.getElementById(id); }
@@ -481,6 +482,22 @@
         document.body.style.setProperty('--bottom-stack-height', `${height}px`);
     }
 
+    // 범례 접기/펄치기: 접으면 '범례' 칩만 남고, 펄치면 가로로 스르륵 열린다(상태는 저장).
+    function applyLegendCollapsed(collapsed, { persist = false } = {}) {
+        legendCollapsed = !!collapsed;
+        const stack = $('mapStatus');
+        const btn = $('legendToggle');
+        if (stack) stack.classList.toggle('legend-collapsed', legendCollapsed);
+        if (btn) {
+            btn.setAttribute('aria-expanded', legendCollapsed ? 'false' : 'true');
+            btn.setAttribute('aria-label', legendCollapsed ? '범례 펄치기' : '범례 접기');
+            const arrow = btn.querySelector('.lt-arrow');
+            if (arrow) arrow.textContent = legendCollapsed ? '▶' : '◀';
+        }
+        updateBottomStackHeight();
+        if (persist) saveState();
+    }
+
     // -------------------- 마커 / 클러스터 -------------------- //
     const pinImageCache = new Map();
     // 시안 3 핀(슬림형): 위 흰 박스(대표 전용면적) + 아래 색 박스(실거래가) + 단지명 라벨.
@@ -814,8 +831,7 @@
         updateNoticeBanner();
         updateLayers();
         if (panelOpen('rankingPanel')) {
-            currentRankLimit = 10;
-            currentDistrictLimit = 20;
+            resetRankingPaging();
             renderRankingContent();
         }
         if ($('searchGroup').style.display === 'flex') {
@@ -861,6 +877,7 @@
             showToast({ message: '토지거래허가 데이터에는 면적 정보가 없어 면적 필터를 적용하지 않습니다.' });
         }
         refreshAfterFilterChange();
+        updateRankingTabsForMode();
         showUpdateBadge();
         return true;
     }
@@ -1200,17 +1217,52 @@
     }
 
     // -------------------- 순위 -------------------- //
-    function switchRankingTab(tabName) {
-        currentTab = tabName;
-        selectedDistrict = null;
-        currentRankLimit = 10;
-        currentDistrictLimit = 20;
+    // 무한 스크롤: 처음 50개를 그리고, 스크롤이 바닥에 가까워지면 50개씩 이어 붙인다(누르는 버튼 없음).
+    const RANK_PAGE = 50;
+    const RANK_LOAD_MORE_OFFSET = 120;   // 바닥에서 120px 이내로 오면 다음 묶음을 붙인다
+    let rankRowCache = { rows: [], rendered: 0 };
+    let rankListEl = null;
+
+    function resetRankingPaging() {
+        rankRowCache = { rows: [], rendered: 0 };
+        rankListEl = null;
+    }
+
+    function syncRankingTabsUi() {
         document.querySelectorAll('.ranking-tab').forEach(tab => {
-            const active = tab.dataset.tab === tabName;
+            const active = tab.dataset.tab === currentTab;
             tab.classList.toggle('active', active);
             tab.setAttribute('aria-selected', active ? 'true' : 'false');
         });
+    }
+
+    function switchRankingTab(tabName) {
+        currentTab = tabName;
+        selectedDistrict = null;
+        resetRankingPaging();
+        syncRankingTabsUi();
         renderRankingContent();
+    }
+
+    // 토지거래허가는 서울 25개 구만 수집하므로 허가 모드에서는 경기도 탭을 숨긴다.
+    function updateRankingTabsForMode() {
+        const gyeonggiTab = document.querySelector('.ranking-tab[data-tab="district2"]');
+        const hide = currentMode === 'permit';
+        if (gyeonggiTab) {
+            gyeonggiTab.style.display = hide ? 'none' : '';
+            gyeonggiTab.setAttribute('aria-hidden', hide ? 'true' : 'false');
+            gyeonggiTab.tabIndex = hide ? -1 : 0;
+        }
+        // 경기도 탭을 보다가 허가 모드로 오면 전체 순위로 되돌린다.
+        if (hide && currentTab === 'district2') {
+            currentTab = 'overall';
+            selectedDistrict = null;
+            syncRankingTabsUi();
+            if (panelOpen('rankingPanel')) {
+                resetRankingPaging();
+                renderRankingContent();
+            }
+        }
     }
 
     function toggleRankingPanel(force) {
@@ -1219,6 +1271,7 @@
         if (shouldOpen) {
             activatePanel('ranking');
             panel.classList.add('show');
+            $('rankingContent').scrollTop = 0;
             renderRankingContent();
         } else {
             panel.classList.remove('show');
@@ -1228,8 +1281,7 @@
     function setRankSort(sort) {
         if (rankSort === sort) return;
         rankSort = sort;
-        currentRankLimit = 10;
-        currentDistrictLimit = 20;
+        resetRankingPaging();
         renderRankingContent();
     }
 
@@ -1262,9 +1314,122 @@
             + `<span class="rank-sub">${escapeHtml(sub)}</span>`;
     }
 
+    // 단지(좌표) 순위 행
+    function buildPointRankRow(item, index, { top3 = true } = {}) {
+        const li = document.createElement('li');
+        li.className = 'rank-item';
+        li.addEventListener('click', () => {
+            toggleRankingPanel(false);
+            const key = P.keyOf(item.lat, item.lng);
+            map.setLevel(MARKER_MAX_LEVEL);
+            map.panTo(latlng(item));
+            openDetail(key);
+        });
+        li.innerHTML = `
+            <span class="rank-num ${top3 && index < 3 ? 'top3' : ''}">${index + 1}</span>
+            <div class="rank-info">
+                <span class="rank-name">${escapeHtml(P.buildDisplayName(item))}</span>
+                <span class="rank-addr">${escapeHtml(item.address)}</span>
+            </div>
+            <div class="rank-value">${rankValueHtml(item)}</div>`;
+        return li;
+    }
+
+    // 구(시군구) 순위 행
+    function buildDistrictRankRow(name, count, index) {
+        const li = document.createElement('li');
+        li.className = 'rank-item';
+        li.addEventListener('click', () => {
+            selectedDistrict = name;
+            resetRankingPaging();
+            renderRankingContent();
+        });
+        li.innerHTML = `
+            <span class="rank-num ${index < 3 ? 'top3' : ''}">${index + 1}</span>
+            <div class="rank-info"><span class="rank-name" style="font-size:16px;">${escapeHtml(name)}</span></div>
+            <span class="rank-count">${count}건</span>`;
+        return li;
+    }
+
+    function districtStats(sidoPrefix) {
+        const stats = {};
+        aggregatedCurrentData.forEach(item => {
+            if (!item.sggCd || !String(item.sggCd).startsWith(sidoPrefix)) return;
+            const key = LAWD_TO_SIGUNGU[item.sggCd] || '기타';
+            stats[key] = (stats[key] || 0) + item.count;
+        });
+        return stats;
+    }
+
+    // 현재 탭·정렬 기준의 행 전체(50개씩 잘라 그린다)
+    function buildRankingRows() {
+        if (currentTab === 'overall') {
+            return P.sortPoints(aggregatedCurrentData, rankSort).map((item, i) => buildPointRankRow(item, i));
+        }
+        const sidoPrefix = currentTab === 'district1' ? '11' : '41';
+        if (selectedDistrict) {
+            const districtData = P.sortPoints(aggregatedCurrentData.filter(item =>
+                item.sggCd && String(item.sggCd).startsWith(sidoPrefix)
+                && (LAWD_TO_SIGUNGU[item.sggCd] || '기타') === selectedDistrict), rankSort);
+            return districtData.map((item, i) => buildPointRankRow(item, i, { top3: false }));
+        }
+        const stats = districtStats(sidoPrefix);
+        return Object.keys(stats)
+            .sort((a, b) => stats[b] - stats[a])
+            .map((name, idx) => buildDistrictRankRow(name, stats[name], idx));
+    }
+
+    // 아직 그리지 않은 다음 50개를 목록 끝에 붙인다(스크롤 위치 유지).
+    function appendRankRows() {
+        if (!rankListEl) return 0;
+        const rows = rankRowCache.rows;
+        const from = rankRowCache.rendered;
+        const to = Math.min(rows.length, from + RANK_PAGE);
+        if (to <= from) return 0;
+        const frag = document.createDocumentFragment();
+        for (let i = from; i < to; i++) frag.appendChild(rows[i]);
+        rankListEl.appendChild(frag);
+        rankRowCache.rendered = to;
+        return to - from;
+    }
+
+    function loadMoreRankRows() {
+        if (!rankRowCache.rows.length) return false;
+        if (rankRowCache.rendered >= rankRowCache.rows.length) return false;
+        appendRankRows();
+        renderRankFooter();
+        return true;
+    }
+
+    // 구 상세는 모두 그렸을 때만 '전체 N곳'을 남긴다(끝을 알 수 있게).
+    function renderRankFooter() {
+        const container = $('rankingContent');
+        if (!container) return;
+        const existing = container.querySelector('.rank-footer');
+        if (existing) existing.remove();
+        if (currentTab === 'overall' || !selectedDistrict) return;
+        if (rankRowCache.rendered < rankRowCache.rows.length) return;
+        const note = document.createElement('div');
+        note.className = 'detail-more-note rank-footer';
+        note.textContent = `전체 ${rankRowCache.rows.length}곳`;
+        container.appendChild(note);
+    }
+
+    // 스크롤이 바닥 120px 이내에 닿으면 다음 50개를 자동으로 붙인다.
+    function onRankingScroll() {
+        const container = $('rankingContent');
+        const panel = $('rankingPanel');
+        if (!container || !panel || !panel.classList.contains('show')) return;
+        if (rankRowCache.rendered >= rankRowCache.rows.length) return;
+        const nearBottom = container.scrollTop + container.clientHeight >= container.scrollHeight - RANK_LOAD_MORE_OFFSET;
+        if (!nearBottom) return;
+        loadMoreRankRows();
+    }
+
     function renderRankingContent() {
         const container = $('rankingContent');
         container.innerHTML = '';
+        resetRankingPaging();
         syncRankSortUi();
 
         if (!aggregatedCurrentData.length) {
@@ -1285,120 +1450,33 @@
             return;
         }
 
-        if (currentTab === 'overall') {
-            renderOverallRanking(container);
-            return;
+        // 허가 모드에는 경기도 데이터가 없다: 탭이 숨겨진 상태로 남지 않게 전체 순위로 되돌린다.
+        if (currentMode === 'permit' && currentTab === 'district2') {
+            currentTab = 'overall';
+            selectedDistrict = null;
+            syncRankingTabsUi();
         }
-        const sidoPrefix = currentTab === 'district1' ? '11' : '41';
-        if (selectedDistrict) renderDistrictDetail(container, selectedDistrict, sidoPrefix);
-        else renderDistrictRanking(container, sidoPrefix);
-    }
 
-    function renderOverallRanking(container) {
-        const sorted = P.sortPoints(aggregatedCurrentData, rankSort);
-        const ul = document.createElement('ul');
-        ul.className = 'rank-list';
-        const limit = Math.min(currentRankLimit, sorted.length);
-        for (let i = 0; i < limit; i++) {
-            const item = sorted[i];
-            const li = document.createElement('li');
-            li.className = 'rank-item';
-            li.addEventListener('click', () => {
-                toggleRankingPanel(false);
-                const key = P.keyOf(item.lat, item.lng);
-                map.setLevel(MARKER_MAX_LEVEL);
-                map.panTo(latlng(item));
-                openDetail(key);
+        if (selectedDistrict && currentTab !== 'overall') {
+            const header = document.createElement('div');
+            header.className = 'back-btn-area';
+            header.innerHTML = `<span style="margin-right:5px;">←</span> ${escapeHtml(selectedDistrict)} 전체 목록`;
+            header.addEventListener('click', () => {
+                selectedDistrict = null;
+                resetRankingPaging();
+                renderRankingContent();
             });
-            li.innerHTML = `
-                <span class="rank-num ${i < 3 ? 'top3' : ''}">${i + 1}</span>
-                <div class="rank-info">
-                    <span class="rank-name">${escapeHtml(P.buildDisplayName(item))}</span>
-                    <span class="rank-addr">${escapeHtml(item.address)}</span>
-                </div>
-                <div class="rank-value">${rankValueHtml(item)}</div>`;
-            ul.appendChild(li);
+            container.appendChild(header);
         }
-        container.appendChild(ul);
-        if (sorted.length > limit) {
-            const more = document.createElement('button');
-            more.className = 'load-more-btn';
-            more.textContent = '더보기 👇';
-            more.addEventListener('click', () => { currentRankLimit += 10; renderRankingContent(); });
-            container.appendChild(more);
-        }
-    }
 
-    function renderDistrictRanking(container, sidoPrefix) {
-        const stats = {};
-        aggregatedCurrentData.forEach(item => {
-            if (!item.sggCd || !String(item.sggCd).startsWith(sidoPrefix)) return;
-            const key = LAWD_TO_SIGUNGU[item.sggCd] || '기타';
-            stats[key] = (stats[key] || 0) + item.count;
-        });
-        const sortedKeys = Object.keys(stats).sort((a, b) => stats[b] - stats[a]);
-        const ul = document.createElement('ul');
-        ul.className = 'rank-list';
-        sortedKeys.forEach((name, idx) => {
-            const li = document.createElement('li');
-            li.className = 'rank-item';
-            li.addEventListener('click', () => { selectedDistrict = name; currentDistrictLimit = 20; renderRankingContent(); });
-            li.innerHTML = `
-                <span class="rank-num ${idx < 3 ? 'top3' : ''}">${idx + 1}</span>
-                <div class="rank-info"><span class="rank-name" style="font-size:16px;">${escapeHtml(name)}</span></div>
-                <span class="rank-count">${stats[name]}건</span>`;
-            ul.appendChild(li);
-        });
-        container.appendChild(ul);
-    }
+        rankListEl = document.createElement('ul');
+        rankListEl.className = 'rank-list';
+        container.appendChild(rankListEl);
 
-    function renderDistrictDetail(container, districtName, sidoPrefix) {
-        const header = document.createElement('div');
-        header.className = 'back-btn-area';
-        header.innerHTML = `<span style="margin-right:5px;">←</span> ${escapeHtml(districtName)} 전체 목록`;
-        header.addEventListener('click', () => { selectedDistrict = null; renderRankingContent(); });
-        container.appendChild(header);
-
-        const districtData = P.sortPoints(aggregatedCurrentData
-            .filter(item => item.sggCd && String(item.sggCd).startsWith(sidoPrefix) && (LAWD_TO_SIGUNGU[item.sggCd] || '기타') === districtName), rankSort);
-
-        const ul = document.createElement('ul');
-        ul.className = 'rank-list';
-        const limit = Math.min(currentDistrictLimit, districtData.length);
-        for (let i = 0; i < limit; i++) {
-            const item = districtData[i];
-            const li = document.createElement('li');
-            li.className = 'rank-item';
-            li.addEventListener('click', () => {
-                toggleRankingPanel(false);
-                map.setLevel(MARKER_MAX_LEVEL);
-                map.panTo(latlng(item));
-                openDetail(P.keyOf(item.lat, item.lng));
-            });
-            li.innerHTML = `
-                <span class="rank-num">${i + 1}</span>
-                <div class="rank-info">
-                    <span class="rank-name">${escapeHtml(P.buildDisplayName(item))}</span>
-                    <span class="rank-addr">${escapeHtml(item.address)}</span>
-                </div>
-                <div class="rank-value">${rankValueHtml(item)}</div>`;
-            ul.appendChild(li);
-        }
-        container.appendChild(ul);
-
-        // 구 상세는 수백 행이 될 수 있어 20개 단위로 끊어 그린다.
-        if (districtData.length > limit) {
-            const more = document.createElement('button');
-            more.className = 'load-more-btn';
-            more.textContent = `20개 더보기 (${districtData.length - limit}건 남음)`;
-            more.addEventListener('click', () => { currentDistrictLimit += 20; renderRankingContent(); });
-            container.appendChild(more);
-        } else {
-            const note = document.createElement('div');
-            note.className = 'detail-more-note';
-            note.textContent = `전체 ${districtData.length}곳`;
-            container.appendChild(note);
-        }
+        // 행을 전부 만들어 두고 50개씩 잘라 그린다(같은 조건의 스크롤은 이어 붙이기만 한다).
+        rankRowCache = { rows: buildRankingRows(), rendered: 0 };
+        appendRankRows();
+        renderRankFooter();
     }
 
     // -------------------- 상세 카드 -------------------- //
@@ -1488,9 +1566,11 @@
 
             const bandLabel = P.formatBand(P.areaBand(s.latest.area));
             const delta = P.formatUkDelta(s.deltaUk);
-            const prevLabel = s.prev
-                ? `직전 ${P.formatBand(P.areaBand(s.prev.area))} 대비`
-                : '직전 거래 대비';
+            // 평형 탭을 고르면 요약 전체가 그 평형 기준으로 다시 계산된다.
+            const areaScope = detailArea == null ? '' : `${P.formatBand(detailArea)} `;
+            const prevLabel = detailArea != null
+                ? '직전 동일 평형 대비'
+                : (s.prev ? `직전 ${P.formatBand(P.areaBand(s.prev.area))} 대비` : '직전 거래 대비');
             const deltaHtml = delta
                 ? `<b class="ds-delta ${s.deltaUk > 0 ? 'up' : 'down'}">${s.deltaUk > 0 ? '▲' : '▼'} ${escapeHtml(delta)}</b>`
                 : '<b class="ds-delta flat">비교 거래 없음</b>';
@@ -1501,9 +1581,9 @@
             ].filter(Boolean).join(' · ');
 
             return `
-                <div class="detail-summary">
+                <div class="detail-summary" data-area-scope="${detailArea == null ? 'all' : escapeHtml(String(detailArea))}">
                     <div class="ds-head">
-                        <span class="ds-label">최근 실거래</span>
+                        <span class="ds-label">최근 실거래${areaScope ? ` · ${escapeHtml(areaScope)}기준` : ''}</span>
                         <strong class="ds-price">${escapeHtml(P.formatUk(s.latest.uk))}</strong>
                         <span class="ds-band">${escapeHtml(bandLabel)}형</span>
                     </div>
@@ -1914,6 +1994,33 @@
         document.body.style.setProperty('--notice-offset', `${offset}px`);
     }
 
+    // -------------------- 지도 확대·축소(우측 하단 현위치 버튼 위) -------------------- //
+    function zoomLevelRange() {
+        const min = typeof map.getMinLevel === 'function' ? map.getMinLevel() : 1;
+        const max = typeof map.getMaxLevel === 'function' ? map.getMaxLevel() : 12;
+        return { min, max };
+    }
+
+    function updateZoomButtons() {
+        if (!map) return;
+        const { min, max } = zoomLevelRange();
+        const level = map.getLevel();
+        const inBtn = $('zoomIn');
+        const outBtn = $('zoomOut');
+        if (inBtn) inBtn.disabled = level <= min;
+        if (outBtn) outBtn.disabled = level >= max;
+    }
+
+    // 카카오 레벨은 숫자가 작을수록 확대다.
+    function zoomBy(delta) {
+        if (!map) return;
+        const { min, max } = zoomLevelRange();
+        const next = Math.min(max, Math.max(min, map.getLevel() + delta));
+        if (next === map.getLevel()) return;
+        map.setLevel(next, { animate: { duration: 180 } });
+        updateZoomButtons();
+    }
+
     // -------------------- 위치 -------------------- //
     function moveToCurrentLocation() {
         if (!navigator.geolocation) {
@@ -1953,7 +2060,7 @@
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify({
                 mode: currentMode, period: currentPeriod, priceMin, priceMax,
-                areaMin, areaMax, clusterAreasOn,
+                areaMin, areaMax, clusterAreasOn, legendCollapsed,
             }));
         } catch (err) { /* 저장 실패는 기능에 영향 없음 */ }
     }
@@ -2030,7 +2137,12 @@
         });
 
         $('gpsBtn').addEventListener('click', moveToCurrentLocation);
+        $('zoomIn').addEventListener('click', () => zoomBy(-1));
+        $('zoomOut').addEventListener('click', () => zoomBy(1));
         $('detailClose').addEventListener('click', closeDetail);
+        $('legendToggle').addEventListener('click', () => applyLegendCollapsed(!legendCollapsed, { persist: true }));
+        // 순위 목록 무한 스크롤(바닥 근처에서 다음 50개)
+        $('rankingContent').addEventListener('scroll', onRankingScroll, { passive: true });
 
         // 상세 카드 안: 면적 탭과 차트 툴팁(마우스·터치 모두)
         const detailBody = $('detailBody');
@@ -2065,6 +2177,7 @@
         kakao.maps.event.addListener(map, 'dragstart', () => { closePricePanel(); closeAreaPanel(); });
         kakao.maps.event.addListener(map, 'click', closeMapPopovers);
         kakao.maps.event.addListener(map, 'idle', () => updateLayers());
+        kakao.maps.event.addListener(map, 'zoom_changed', updateZoomButtons);
 
         window.addEventListener('beforeunload', saveState);
     }
@@ -2078,7 +2191,7 @@
         });
         map.setMinLevel(1);
         map.setMaxLevel(12);
-        map.addControl(new kakao.maps.ZoomControl(), kakao.maps.ControlPosition.RIGHT);
+        updateZoomButtons();   // 확대·축소 버튼은 우리가 우측 하단에 직접 둔다(카카오 기본 컨트롤 미사용)
 
         bindEvents();
 
@@ -2110,6 +2223,9 @@
         }
         const period = saved && ['90', '60', '30', '7'].includes(String(saved.period)) ? String(saved.period) : '60';
         const mode = saved && saved.mode === 'permit' ? 'permit' : 'trade';
+
+        // 범례 접힘 상태 복원(기본 펼침)
+        applyLegendCollapsed(saved ? saved.legendCollapsed === true : false);
 
         setPeriod(period);
         if (mode === 'permit') await setMode('permit', { silent: true });
