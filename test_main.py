@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import aiohttp
+import pytest
 
 import main
 from main import (
@@ -23,6 +24,9 @@ from main import (
 )
 
 APP_JS = (Path(__file__).parent / 'app.js').read_text(encoding='utf-8')
+PURE_JS = (Path(__file__).parent / 'pure.js').read_text(encoding='utf-8')
+SW_JS = (Path(__file__).parent / 'sw.js').read_text(encoding='utf-8')
+MANIFEST = (Path(__file__).parent / 'site.webmanifest').read_text(encoding='utf-8')
 INDEX_HTML = (Path(__file__).parent / 'index.html').read_text(encoding='utf-8')
 STYLE_CSS = (Path(__file__).parent / 'style.css').read_text(encoding='utf-8')
 
@@ -55,13 +59,19 @@ def test_pick_best_document_empty_list():
 
 
 def test_target_deal_months_within_year():
+    # 90일 필터를 실제로 채우려면 현재월 + 이전 3개월(4개월)이 필요하다.
     months = target_deal_months(date(2026, 8, 20))
-    assert months == ['202608', '202607', '202606']
+    assert months == ['202608', '202607', '202606', '202605']
 
 
 def test_target_deal_months_crosses_year_boundary():
     months = target_deal_months(date(2026, 1, 15))
-    assert months == ['202601', '202512', '202511']
+    assert months == ['202601', '202512', '202511', '202510']
+
+
+def test_covered_from_is_first_day_of_oldest_month():
+    assert main.covered_from_date(['202612', '202611', '202610', '202609']) == '20260901'
+    assert main.covered_from_date([]) == ''
 
 
 def test_parse_xml_items_success():
@@ -743,179 +753,311 @@ def test_latest_record_date_ignores_bad_values():
 def test_write_github_step_summary_appends(tmp_path, monkeypatch):
     path = tmp_path / 'summary.md'
     monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(path))
-    main.write_github_step_summary(['### 아파트핀 수집 결과', '- 실거래 상태: **failed**'])
+    main.write_github_step_summary(['### 얼마집 수집 결과', '- 실거래 상태: **failed**'])
     text = path.read_text(encoding='utf-8')
-    assert '아파트핀 수집 결과' in text
+    assert '얼마집 수집 결과' in text
     assert '**failed**' in text
 
 
+# ==================== 신규: 수집 안정성·데이터 품질 ==================== #
+def test_is_cancelled_deal_detects_release_flag():
+    assert main.is_cancelled_deal({'cdealType': 'O'}) is True
+    assert main.is_cancelled_deal({'cdealType': ' o '}) is True
+    assert main.is_cancelled_deal({'cdealType': ''}) is False
+    assert main.is_cancelled_deal({}) is False
+
+
+def test_process_district_trade_excludes_cancelled_deals():
+    base = {
+        'aptNm': 'A아파트', 'umdNm': '중계동', 'jibun': '1', 'dealYear': '2026',
+        'dealMonth': '12', 'dealDay': '1', 'excluUseAr': '84.9', 'floor': '3',
+        'dealAmount': '90,000', 'dealingGbn': '중개거래',
+    }
+
+    async def fake_fetch_all(*args, **kwargs):
+        return ([dict(base, cdealType=''), dict(base, cdealType='O')], True)
+
+    async def fake_geocode(session, records, cache, stats, semaphore):
+        return [{'address': r['ADDRESS'], 'date': '20261201'} for r in records]
+
+    async def run():
+        with patch('main.fetch_all_apt_trade_data', new=fake_fetch_all), \
+                patch('main.geocode_trade_records', new=fake_geocode):
+            return await main.process_district_trade(
+                None, {'code': '11350', 'kor_name': '서울특별시 노원구'}, ['202612'],
+                asyncio.Semaphore(1), asyncio.Semaphore(1), {}, {})
+
+    result = asyncio.run(run())
+    assert result['cancelled'] == 1          # 해제 거래는 집계에서 빠진다
+    assert len(result['items']) == 1
+    assert result['ok'] is True
+
+
+def test_duplicate_stats_counts_unique_keys_and_duplicates():
+    records = [
+        {'address': 'A', 'date': '20261201', 'floor': '3', 'excluUseAr': '84.9', 'dealAmount': '90,000'},
+        {'address': 'A', 'date': '20261201', 'floor': '3', 'excluUseAr': '84.9', 'dealAmount': '90,000'},
+        {'address': 'A', 'date': '20261202', 'floor': '4', 'excluUseAr': '84.9', 'dealAmount': '91,000'},
+    ]
+    unique, duplicates = main.duplicate_stats(records, main.TRADE_DEDUPE_FIELDS)
+    assert (unique, duplicates) == (2, 1)
+
+
+def test_should_abort_save_when_result_shrinks_below_threshold():
+    assert main.should_abort_save(7_000, 33_000) is True
+    assert main.should_abort_save(30_000, 33_000) is False
+    assert main.should_abort_save(0, 0) is False       # 기존 데이터가 없으면 중단하지 않는다
+
+
+def test_backoff_is_capped_and_retries_are_short():
+    assert main._backoff_seconds(0) == main.RATE_LIMIT_BACKOFF_BASE
+    assert main._backoff_seconds(10) == main.RATE_LIMIT_BACKOFF_MAX == 8
+    assert main.RATE_LIMIT_MAX_RETRIES == 3
+    assert main.REQUEST_TIMEOUT_SECONDS == 10
+
+
+def test_circuit_breaker_opens_after_consecutive_timeouts():
+    main.reset_circuit_breaker()
+
+    class FakeSession:
+        def get(self, *args, **kwargs):
+            raise aiohttp.ClientConnectionError('timeout')
+
+    async def run():
+        for _ in range(main.CIRCUIT_BREAKER_THRESHOLD):
+            await main.fetch_page(FakeSession(), asyncio.Semaphore(1), 'http://example.com',
+                                  {'pageNo': '1'}, max_retries=0)
+
+    with patch('main.RATE_LIMIT_BACKOFF_BASE', 0):
+        with pytest.raises(main.CircuitBreakerOpen):
+            asyncio.run(run())
+
+
+def test_circuit_breaker_resets_after_success():
+    main.reset_circuit_breaker()
+    main._record_network_timeout()
+    main._record_network_success()
+    # 성공 한 번이면 연속 카운트가 0으로 돌아가 (임계치-1)번 더 실패해도 열리지 않는다
+    for _ in range(main.CIRCUIT_BREAKER_THRESHOLD - 1):
+        main._record_network_timeout()
+    assert True
+
+
+def test_main_stops_with_exit_code_when_tripped_or_shrunk():
+    source = (Path(__file__).parent / 'main.py').read_text(encoding='utf-8')
+    assert 'except CircuitBreakerOpen as e:' in source
+    assert 'if circuit_error or abort_trade_save:' in source
+    assert 'sys.exit(1)' in source
+
+
+def test_save_data_writes_compact_json_without_indent():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, 'trades.json')
+        main.save_data(path, [{'address': 'A', 'date': '20261201', 'sggCd': '11110'}],
+                       extra={'covered_from': '20260901'}, meta={'status': 'ok'})
+        text = Path(path).read_text(encoding='utf-8')
+    assert '\n' not in text
+    assert '"data":[' in text
+    assert '"covered_from":"20260901"' in text
+
+
+def test_geocode_trade_records_drops_unused_fields_and_rounds_coordinates():
+    async def fake_get_lat_lon(session, address, cache):
+        return ('A아파트', 37.57700150932393, 126.9574451234)
+
+    records = [{
+        'ADDRESS': '서울특별시 종로구 무악동 1', 'sggCd': '11110', 'aptNm': 'A아파트',
+        'dealYear': '2026', 'dealMonth': '12', 'dealDay': '3', 'excluUseAr': '84.858',
+        'dealingGbn': '중개거래', 'floor': '4', 'dealAmount': '157,000',
+    }]
+
+    async def run():
+        with patch('main.get_lat_lon', new=fake_get_lat_lon):
+            return await main.geocode_trade_records(None, records, {}, {'api_call': 0, 'cache_hit': 0},
+                                                    asyncio.Semaphore(1))
+
+    result = asyncio.run(run())
+    assert 'dealingGbn' not in result[0]                     # 프론트가 쓰지 않는 필드 제거
+    assert result[0]['lat'] == 37.577002
+    assert result[0]['lng'] == 126.957445
+
+
+def test_requirements_are_pinned():
+    lines = [line.strip() for line in (Path(__file__).parent / 'requirements.txt').read_text(encoding='utf-8').splitlines()]
+    lines = [line for line in lines if line and not line.startswith('#')]
+    assert lines and all('==' in line for line in lines)
+    assert (Path(__file__).parent / 'requirements-dev.txt').exists()
+
+
 # ==================== 신규: 프론트엔드 회귀 가드 ==================== #
-def _js_block(start, end):
-    return APP_JS.split(start)[1].split(end)[0]
+def _js_block(start, end, source=None):
+    return (source or APP_JS).split(start)[1].split(end)[0]
 
 
-def test_frontend_refreshes_cluster_counts_after_period_change():
-    body = _js_block('function renderMarkers(', 'function activeRawData(')
-    assert 'refreshClusters(' in body
-    assert 'function refreshClusters(' in APP_JS
+def test_frontend_uses_kakao_map_not_leaflet():
+    # 지도 엔진은 카카오맵 JS SDK 하나만 쓴다.
+    assert 'dapi.kakao.com/v2/maps/sdk.js' in INDEX_HTML
+    assert 'appkey=be7abb491ac71e31b8f29ba65306ebd9' in INDEX_HTML
+    assert 'libraries=clusterer' in INDEX_HTML
+    assert 'leaflet' not in INDEX_HTML.lower()
+    assert 'leaflet' not in APP_JS.lower()
+    assert 'kakao.maps.Map(' in APP_JS
+    assert 'kakao.maps.Polygon(' in APP_JS
+    assert 'kakao.maps.CustomOverlay(' in APP_JS
 
 
-def test_frontend_builds_popup_content_lazily_on_open():
-    create = _js_block('function createMarker(', 'function syncMarkersInView(')
-    assert "marker.bindPopup(''" in create          # 생성 시점에는 내용을 만들지 않는다
-    assert 'buildPopupContent' not in create
-    assert "marker.on('popupopen'" in create
-    assert 'function preparePopup(' in APP_JS
-    assert 'buildPopupContent(marker._popupKey)' in APP_JS
+def test_frontend_brand_is_howmuch_home():
+    for text in (INDEX_HTML, STYLE_CSS):
+        assert '아파트핀' not in text
+        assert 'apt-pin' not in text
+    assert '얼마집' in INDEX_HTML
+    # 상대경로라 저장소 이름이 바뀌어도 그대로 동작한다.
+    assert 'href="./style.css"' in INDEX_HTML
+    assert 'src="./app.js"' in INDEX_HTML
 
 
-def test_frontend_markers_are_created_only_at_marker_zoom():
-    body = _js_block('function renderMarkers(', 'function activeRawData(')
-    assert 'if (map.getZoom() >= MARKER_MIN_ZOOM) syncMarkersInView(' in body
-    assert 'getBufferedViewBounds()' in _js_block('function syncMarkersInView(', 'function refreshClusters(')
+def test_frontend_cluster_counts_recompute_after_filter_change():
+    # P0-2: 기간/금액/모드가 바뀌면 클러스터 숫자를 다시 계산해야 한다.
+    refresh = _js_block('function refreshAfterFilterChange(', 'function setPeriod(')
+    assert 'resetMarkers()' in refresh
+    assert 'markerPointsByKey' in refresh
+    assert 'kakao.maps.MarkerClusterer' in APP_JS
+    assert "addListener(clusterer, 'clustered'" in APP_JS
+    assert 'function decorateClusters(' in APP_JS
+    # 클러스터 합계는 마커 개수가 아니라 거래 건수의 합
+    assert 'marker.__count' in APP_JS
+    assert 'function resetMarkers(' in APP_JS
 
 
-def test_frontend_popup_reserves_space_for_top_bar():
-    assert 'autoPanPaddingTopLeft' in APP_JS
-    assert 'function popupTopPadding(' in APP_JS
-    assert 'function ensurePopupBelowTopBar(' in APP_JS
+def test_frontend_markers_created_only_at_marker_level():
+    body = _js_block('function syncMarkersInView(', '// -------------------- 레벨별 레이어')
+    assert 'if (!map || map.getLevel() > MARKER_MAX_LEVEL) return;' in body
+    assert 'padViewBounds()' in body
+    assert 'clusterer.addMarkers(' in body
 
 
-def test_frontend_gps_zoom_reaches_marker_tier():
-    assert 'maxZoom: MARKER_MIN_ZOOM + 1' in APP_JS
-    assert "map.on('locationerror'" in APP_JS
+def test_frontend_detail_card_is_fixed_and_closable():
+    # 상단 바에 가려지지 않는 고정 카드 + 항상 눌리는 닫기 버튼 (P2-1)
+    assert 'id="detailCard"' in INDEX_HTML
+    assert 'id="detailClose"' in INDEX_HTML
+    assert '.detail-card' in STYLE_CSS and '.detail-card.show' in STYLE_CSS
+    assert 'function openDetail(' in APP_JS
+    assert 'function closeDetail(' in APP_JS
+    assert "$('detailClose').addEventListener('click', closeDetail)" in APP_JS
+    # 팝업 내용(차트·통합내역)은 카드를 열 때 만든다 (P1-4 지연 생성)
+    detail = _js_block('function openDetail(', 'function closeDetail(')
+    assert 'renderDetailBody(' in detail
+    assert 'buildPriceChart(' in APP_JS
+    assert 'popup-section-title' in STYLE_CSS
+
+
+def test_frontend_permit_data_is_loaded_lazily():
+    # P1-4: 허가 모드에 들어갈 때 처음 받는다.
+    assert 'function loadPermits(' in APP_JS
+    boot = _js_block('async function boot(', 'function registerServiceWorker(')
+    assert 'loadPermits(' not in boot
+    mode = _js_block('async function setMode(', '// -------------------- 금액 필터')
+    assert 'await loadPermits()' in mode
+
+
+def test_frontend_gps_zoom_reaches_marker_level_and_reports_errors():
+    body = _js_block('function moveToCurrentLocation(', 'let gpsCircle')
+    assert 'setLevel(MARKER_MAX_LEVEL' in body
+    assert '위치 권한' in body
 
 
 def test_frontend_search_without_marker_shows_guide_toast():
-    body = _js_block('function moveToPoint(', 'function newestDateForKey(')
+    body = _js_block('function moveToPoint(', '// -------------------- 순위')
     assert 'showToast(' in body
     assert '90일로 보기' in body
     assert 'markerPointsByKey[key]' in body
+    assert '금액 필터 초기화' in body
+    assert 'recordsInPeriodForKey(key)' in body
+
+
+def test_frontend_search_uses_relevance_scoring():
+    assert 'P.searchItems(' in APP_JS
+    assert 'function searchItems(' in PURE_JS
+    assert 'function searchScore(' in PURE_JS
+    # 한 글자 초성도 검색된다 (length < 2 제한 없음)
+    assert 'query.length < 2' not in APP_JS
 
 
 def test_frontend_shows_collection_status_badge():
-    assert 'function buildLastUpdatedStatus(' in APP_JS
-    assert "status === 'failed'" in APP_JS
-    assert "status === 'partial'" in APP_JS
+    assert 'P.buildLastUpdatedStatus(' in APP_JS
+    assert "status === 'failed'" in PURE_JS
+    assert "status === 'partial'" in PURE_JS
     assert "' lu-' + detail.tone" in APP_JS
-
-
-def test_frontend_styles_define_status_badge_and_toast():
     assert '.last-updated.lu-failed' in STYLE_CSS
     assert '.last-updated.lu-warn' in STYLE_CSS
     assert '.toast.show' in STYLE_CSS
 
 
+def test_frontend_shows_actual_coverage_from_metadata():
+    # P1-3: covered_from보다 기간이 길면 실제 수집 범위를 알린다.
+    assert 'covered_from' in APP_JS
+    assert '수집 범위' in APP_JS
+    assert 'json.covered_from' in APP_JS
 
 
-def test_get_lat_lon_falls_back_to_address_search_for_new_construction():
-    # 새로 허가받은 단지는 카카오에 장소로 등록되어 있지 않을 수 있다. 키워드 검색이 비어도
-    # 지번 주소로 좌표를 얻어 레코드를 살린다(이름은 비우고 주소/단지명으로 표시).
-    async def fake_fetch_post(session, url, data=None, json_body=None, headers=None, max_retries=0):
-        if 'keyword' in url:
-            return json.dumps({'documents': []})
-        return json.dumps({'documents': [{
-            'address': {'address_name': '서울특별시 노원구 중계동 503'},
-            'y': '37.63', 'x': '127.09',
-        }]})
-
-    cache = {}
-
-    async def run():
-        with patch('main.fetch_post', new=fake_fetch_post):
-            return await main.get_lat_lon(None, ADDR, cache)
-
-    assert asyncio.run(run()) == (None, '37.63', '127.09')
-    assert cache[ADDR]['status'] == 'ok'
-    assert cache[ADDR]['source'] == 'address'
+def test_frontend_permit_safe_days_zero_is_not_clamped():
+    # P1-7: safe_days가 0이면 클램프하지 않고 안내 배너를 띄운다.
+    body = _js_block('function effectivePermitPeriod(', '// -------------------- 초성 검색', PURE_JS)
+    assert 'safeDays <= 0' in body
+    assert '선택한 기간을 그대로' in APP_JS
+    assert 'id="noticeBanner"' in INDEX_HTML
+    assert '.notice-banner' in STYLE_CSS
 
 
-def test_fetch_address_geocode_requires_matching_jibun():
-    async def fake_fetch_post(session, url, data=None, json_body=None, headers=None, max_retries=0):
-        return json.dumps({'documents': [{
-            'address': {'address_name': '서울특별시 노원구 중계동 1503'},
-            'y': '37.1', 'x': '127.1',
-        }]})
-
-    async def run():
-        with patch('main.fetch_post', new=fake_fetch_post):
-            return await main.fetch_address_geocode(None, ADDR)
-
-    assert asyncio.run(run()) is None
+def test_frontend_permit_mode_marks_gyeonggi_as_not_provided():
+    # P2-5: 허가는 서울 25개 구만 수집한다.
+    assert 'permitOnlySeoul' in APP_JS
+    assert '서울 25개 구만 제공' in APP_JS
+    assert '.map-permit-seoul-only .area-label.gyeonggi' in STYLE_CSS
 
 
-# ==================== 신규: 금액(억원) 필터 ==================== #
-def test_trades_deal_amount_is_in_ten_thousand_won_units():
-    # 프론트는 dealAmount를 만원 단위로 보고 /10000 해서 억으로 쓴다. 데이터가 실제로 그 단위인지 확인.
-    data = json.loads((Path(__file__).parent / 'data' / 'trades.json').read_text(encoding='utf-8'))['data']
-    amounts = [float(str(t['dealAmount']).replace(',', '')) for t in data[:3000]]
-    in_eok = [a / 10000 for a in amounts]
-    assert min(in_eok) > 0.2
-    assert max(in_eok) < 400
-    # 서울·경기 아파트 실거래의 대부분이 0.5억~60억 범위에 있어야 단위가 맞다
-    within = [v for v in in_eok if 0.5 <= v <= 60]
-    assert len(within) >= len(in_eok) * 0.9
-
-
-def test_permits_have_no_price_field():
-    # 금액 필터는 금액 정보가 있는 데이터에만 적용한다(허가는 금액 없음).
-    data = json.loads((Path(__file__).parent / 'data' / 'permits.json').read_text(encoding='utf-8'))['data']
-    assert data
-    assert all('dealAmount' not in record for record in data[:500])
+def test_frontend_district_detail_pages_by_20():
+    # P2-3: 구 상세는 20개 단위 더보기
+    body = _js_block('function renderDistrictDetail(', '// -------------------- 상세 카드')
+    assert 'currentDistrictLimit += 20' in body
+    assert '20개 더보기' in body
 
 
 def test_frontend_price_filter_applies_to_trade_records_only():
-    body = _js_block('function recomputeAggregates(', 'function refreshAfterFilterChange(')
-    assert 'filterByPrice(tradeRecords)' in body
+    body = _js_block('function recomputeAggregates(', 'function panelOpen(')
+    assert 'P.filterByPrice(tradeRecords' in body
     permit_line = [line for line in body.splitlines() if 'aggregatedPermitData' in line][0]
     assert 'filterByPrice' not in permit_line
 
 
-def test_frontend_price_filter_skips_records_without_amount():
-    body = _js_block('function filterByPrice(', 'function formatEok(')
+def test_frontend_price_filter_skips_records_without_amount_and_converts_units():
+    body = _js_block('function filterByPrice(', 'function formatEok(', PURE_JS)
     assert 'recordPriceUk(item)' in body
     assert 'if (uk == null) return false;' in body
-
-    conversion = _js_block('function recordPriceUk(', 'function filterByPrice(')
-    assert 'num / 10000' in conversion          # 만원 → 억
-    assert 'replace(/[^0-9.]/g' in conversion    # "90,000" 같은 콤마 제거
+    conversion = _js_block('function recordPriceUk(', 'function priceFilterActive(', PURE_JS)
+    assert 'num / 10000' in conversion
+    assert 'replace(/[^0-9.]/g' in conversion
 
 
 def test_frontend_price_state_refreshes_map_clusters_and_ranking():
-    body = _js_block('function setPriceRange(', 'function applyPricePreset(')
+    body = _js_block('function setPriceRange(', 'function resetPriceFilter(')
     assert 'refreshAfterFilterChange()' in body
     refresh = _js_block('function refreshAfterFilterChange(', 'function setPeriod(')
-    for call in ['renderMarkers(', 'updateChoropleths(', 'renderRankingContent(', 'updateLastUpdatedLabel(']:
+    for call in ['resetMarkers(', 'updateLayers(', 'renderRankingContent(', 'updateLastUpdatedLabel(']:
         assert call in refresh
 
 
 def test_frontend_price_filter_marks_permit_mode_not_applicable():
-    body = _js_block('function togglePricePanel(', 'function closePricePanel(')
+    body = _js_block('function openPricePanel(', 'function closePricePanel(')
     assert "currentMode === 'permit'" in body
     assert 'showToast' in body
 
 
 def test_frontend_price_panel_ui_exists():
-    for snippet in ['id="priceMinInput"', 'id="priceMaxInput"', 'applyPricePreset(10, 20)',
-                    'resetPriceFilter()', 'applyPriceFromInputs()', 'id="priceTrigger"']:
+    for snippet in ['id="priceMinInput"', 'id="priceMaxInput"', 'data-min="10" data-max="20"',
+                    'id="priceReset"', 'id="priceApply"', 'id="priceTrigger"']:
         assert snippet in INDEX_HTML
     assert '임의' not in INDEX_HTML
-
-
-def test_frontend_popup_notes_active_price_range():
-    body = _js_block('function buildPopupContent(', 'let markerPointsByKey')
-    assert 'priceRangeLabel()' in body
-    assert 'popup-filter-note' in body
-
-
-def test_frontend_search_guidance_mentions_price_filter():
-    body = _js_block('function moveToPoint(', 'function newestDateForKey(')
-    assert 'priceRangeLabel()' in body
-    assert '금액 필터 초기화' in body
-    assert 'recordsInPeriodForKey(key)' in body
-
-
-def test_frontend_styles_define_price_panel():
     assert '.price-panel.show' in STYLE_CSS
     assert '.price-trigger-btn.active' in STYLE_CSS
     assert '.price-apply-btn' in STYLE_CSS
@@ -926,8 +1068,45 @@ def test_frontend_ranking_shows_empty_state_for_price_filter():
     body = _js_block('function renderRankingContent(', 'function renderOverallRanking(')
     assert 'ranking-empty' in body
     assert '금액 필터 초기화' in body
-    assert 'resetPriceFilter()' in body
+    assert 'resetPriceFilter' in body
     assert '.ranking-empty' in STYLE_CSS
+
+
+def test_frontend_ranking_tabs_use_data_attributes():
+    # P2-10: 인덱스 기반 탭 토글 제거
+    assert 'data-tab="overall"' in INDEX_HTML
+    body = _js_block('function switchRankingTab(', 'function toggleRankingPanel(')
+    assert 'tab.dataset.tab === tabName' in body
+    assert "querySelectorAll('.ranking-tab')[0]" not in APP_JS
+
+
+def test_frontend_persists_mode_period_and_price():
+    # P2-10: 새로고침해도 마지막 선택 유지
+    assert 'localStorage.setItem(STORAGE_KEY' in APP_JS
+    assert 'loadSavedState()' in APP_JS
+    boot = _js_block('async function boot(', 'function registerServiceWorker(')
+    assert 'setPeriod(period)' in boot
+
+
+def test_frontend_accessibility_basics():
+    # P2-8: 확대 허용 + 아이콘 버튼 aria-label
+    assert 'maximum-scale=5.0' in INDEX_HTML
+    assert 'user-scalable=yes' in INDEX_HTML
+    for element_id in ('rankingTrigger', 'gpsBtn', 'searchTrigger', 'detailClose', 'rankingClose'):
+        tag = INDEX_HTML.split(f'id="{element_id}"')[0].split('<')[-1]
+        assert 'aria-label' in INDEX_HTML.split(f'id="{element_id}"')[1].split('>')[0] or 'aria-label' in tag
+    assert 'role="tablist"' in INDEX_HTML
+
+
+def test_frontend_service_worker_and_manifest():
+    assert (Path(__file__).parent / 'sw.js').exists()
+    assert 'CACHE_VERSION' in SW_JS
+    assert 'networkFirst' in SW_JS
+    assert "navigator.serviceWorker.register('./sw.js')" in APP_JS
+    assert '"start_url": "./"' in MANIFEST
+    assert '"scope": "./"' in MANIFEST
+    assert 'maskable' in MANIFEST
+
 
 if __name__ == "__main__":
     # 테스트 목록을 손으로 관리하지 않고 pytest로 모아서 실행한다

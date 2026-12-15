@@ -1,0 +1,366 @@
+/**
+ * 얼마집(howmuch-home) 순수 함수 모음.
+ *
+ * 지도·DOM과 무관한 계산(기간/금액 필터, 집계, 초성 검색, 코로플레스 색)만 여기에 모은다.
+ * 브라우저에서는 window.HowmuchPure 로, Node 테스트에서는 require('./pure.js') 로 쓴다.
+ */
+(function (root, factory) {
+    const api = factory();
+    if (typeof module === 'object' && module.exports) module.exports = api;
+    if (root) root.HowmuchPure = api;
+})(typeof window !== 'undefined' ? window : null, function () {
+    'use strict';
+
+    // -------------------- 좌표 / 날짜 -------------------- //
+    function keyOf(lat, lng) {
+        return `${parseFloat(lat).toFixed(6)}|${parseFloat(lng).toFixed(6)}`;
+    }
+
+    function parseDateString(dateStr) {
+        if (!dateStr || String(dateStr).length !== 8) return null;
+        const text = String(dateStr);
+        const y = parseInt(text.substring(0, 4), 10);
+        const m = parseInt(text.substring(4, 6), 10) - 1;
+        const d = parseInt(text.substring(6, 8), 10);
+        if (!y || isNaN(m) || isNaN(d)) return null;
+        return new Date(y, m, d);
+    }
+
+    function formatDate(str) {
+        if (!str || String(str).length !== 8) return str;
+        const text = String(str);
+        return `${text.substring(0, 4)}.${text.substring(4, 6)}.${text.substring(6, 8)}`;
+    }
+
+    function getDaysDiff(d1, d2) {
+        return Math.floor((d1.getTime() - d2.getTime()) / 86400000);
+    }
+
+    // '2026-12-13 21:17:12' (KST) -> '12/13 21:17'
+    function shortDateTime(text) {
+        if (!text || String(text).length < 16) return text || '';
+        const t = String(text);
+        return `${t.slice(5, 7)}/${t.slice(8, 10)} ${t.slice(11, 16)}`;
+    }
+
+    function kstTextToDate(text) {
+        if (!text) return null;
+        const d = new Date(String(text).replace(' ', 'T') + '+09:00');
+        return isNaN(d.getTime()) ? null : d;
+    }
+
+    function hoursSinceText(text, nowMs) {
+        const d = kstTextToDate(text);
+        if (!d) return null;
+        return Math.max(0, Math.floor(((nowMs || Date.now()) - d.getTime()) / 3600000));
+    }
+
+    function daysSinceDateString(dateStr, nowMs) {
+        const d = parseDateString(dateStr);
+        if (!d) return null;
+        return Math.max(0, Math.floor(((nowMs || Date.now()) - d.getTime()) / 86400000));
+    }
+
+    // 선택한 기간(90/60/30/7일) 안의 레코드만 남긴다.
+    function filterByPeriod(data, referenceDate, period) {
+        if (period === 'all') return data;
+        const daysLimit = parseInt(period, 10);
+        if (!isFinite(daysLimit)) return data;
+        return data.filter(item => {
+            if (!item.dateObj) return false;
+            const diff = getDaysDiff(referenceDate, item.dateObj);
+            return diff >= 0 && diff <= daysLimit;
+        });
+    }
+
+    // 수집 범위(covered_from) 안에서 실제로 확보된 일수. 90일을 골라도 데이터가 그만큼
+    // 없으면 화면이 "거래 급감"처럼 보이므로, 실제 범위를 함께 표시하는 데 쓴다.
+    function coveredDays(coveredFrom, referenceDate) {
+        const start = parseDateString(coveredFrom);
+        if (!start || !referenceDate) return null;
+        return Math.max(0, getDaysDiff(referenceDate, start));
+    }
+
+    // -------------------- 금액(억원) -------------------- //
+    function dealAmountToUk(value) {
+        const num = Number(String(value == null ? '' : value).replace(/,/g, ''));
+        if (!isFinite(num)) return 0;
+        return Number((num / 10000).toFixed(2)); // 만원 -> 억
+    }
+
+    function formatToUk(value) {
+        return dealAmountToUk(value) + '억';
+    }
+
+    function recordPriceUk(item) {
+        if (!item || item.dealAmount == null) return null;
+        const num = Number(String(item.dealAmount).replace(/[^0-9.]/g, ''));
+        if (!isFinite(num) || num <= 0) return null;
+        return num / 10000;
+    }
+
+    function priceFilterActive(min, max) {
+        return min != null || max != null;
+    }
+
+    function filterByPrice(data, min, max) {
+        if (!priceFilterActive(min, max)) return data;
+        return data.filter(item => {
+            const uk = recordPriceUk(item);
+            if (uk == null) return false;   // 금액을 모르는 건은 금액 조건에서 제외
+            if (min != null && uk < min) return false;
+            if (max != null && uk > max) return false;
+            return true;
+        });
+    }
+
+    function formatEok(value) {
+        return Number.isInteger(value) ? String(value) : Number(value).toFixed(1);
+    }
+
+    function priceRangeLabel(min, max) {
+        if (!priceFilterActive(min, max)) return '';
+        if (min != null && max != null) return `${formatEok(min)}~${formatEok(max)}억`;
+        if (min != null) return `${formatEok(min)}억 이상`;
+        return `${formatEok(max)}억 이하`;
+    }
+
+    // 허가 데이터의 구별 공통 조회기간(permitSafeDays)이 0/null이면 클램프하지 않는다.
+    // 예전에는 Math.min(period, 0) = 0이 되어 지도가 하루치로 붕괴했다.
+    function effectivePermitPeriod(period, safeDays) {
+        if (period === 'all') return period;
+        if (safeDays == null || !isFinite(safeDays) || safeDays <= 0) return period;
+        const selected = parseInt(period, 10);
+        if (!isFinite(selected)) return period;
+        return String(Math.min(selected, safeDays));
+    }
+
+    // -------------------- 초성 검색 -------------------- //
+    const CHOSUNG_LIST = ['ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅃ', 'ㅅ', 'ㅆ', 'ㅇ',
+        'ㅈ', 'ㅉ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ'];
+    const CHOSUNG_SET = new Set(CHOSUNG_LIST);
+
+    function toChosung(str) {
+        let result = '';
+        for (const ch of String(str || '')) {
+            const code = ch.charCodeAt(0) - 0xAC00;
+            result += (code >= 0 && code <= 11171) ? CHOSUNG_LIST[Math.floor(code / 588)] : ch;
+        }
+        return result;
+    }
+
+    function isChosungOnly(str) {
+        const text = String(str || '');
+        return text.length > 0 && [...text].every(ch => CHOSUNG_SET.has(ch));
+    }
+
+    // 단지명 일치 > 단지명 시작 > 단지명 포함 > 초성 일치 > 주소 포함 순으로 점수를 준다.
+    // (예전에는 주소 문자열에 초성 부분일치만 봐서 'ㅈㅅㄹ'에 '우장산롯데'가 섞였다)
+    function keywordScore(item, keyword) {
+        const kw = String(keyword || '');
+        if (!kw) return -1;
+        const chosungQuery = isChosungOnly(kw);
+        const needle = chosungQuery ? toChosung(kw) : kw.toLowerCase();
+
+        const names = [...new Set([item.aptNm, item.place_name].filter(Boolean).map(String))];
+        let best = -1;
+        for (const name of names) {
+            const target = chosungQuery ? toChosung(name) : name.toLowerCase();
+            if (target === needle) best = Math.max(best, 100);
+            else if (target.startsWith(needle)) best = Math.max(best, 80);
+            else if (target.includes(needle)) best = Math.max(best, 60);
+        }
+
+        const address = String(item.address || '');
+        // 초성 검색은 단지명에만 적용한다. 주소 초성까지 보면 '잠실로'의 ㅈㅅㄹ 때문에
+        // 엉뚱한 단지(우장산롯데 등)가 섞인다.
+        if (!chosungQuery && address.toLowerCase().includes(needle)) best = Math.max(best, 30);
+        return best;
+    }
+
+    // 여러 낱말은 모두 만족해야 하고(AND), 점수는 합산한다.
+    function searchScore(item, query) {
+        const keywords = String(query || '').trim().split(/\s+/).filter(Boolean);
+        if (!keywords.length) return -1;
+        let total = 0;
+        for (const kw of keywords) {
+            const score = keywordScore(item, kw);
+            if (score < 0) return -1;
+            total += score;
+        }
+        return total;
+    }
+
+    /**
+     * 검색 결과: 점수 높은 순 → 단지명이 짧은 순(정확한 이름 우선) → 주소 순.
+     * 같은 좌표(단지)는 한 번만 남긴다.
+     */
+    function searchItems(data, query, limit) {
+        const best = new Map();
+        (data || []).forEach(item => {
+            const score = searchScore(item, query);
+            if (score < 0) return;
+            if (!item.lat || !item.lng) return;
+            const key = keyOf(item.lat, item.lng);
+            const prev = best.get(key);
+            const nameLength = buildDisplayName(item).length;
+            if (!prev || score > prev.score || (score === prev.score && nameLength < prev.nameLength)) {
+                best.set(key, { key, item, score, nameLength });
+            }
+        });
+        const results = [...best.values()].sort((a, b) =>
+            b.score - a.score ||
+            a.nameLength - b.nameLength ||
+            String(a.item.address).localeCompare(String(b.item.address)));
+        return limit ? results.slice(0, limit) : results;
+    }
+
+    // -------------------- 집계 -------------------- //
+    function buildDisplayName(item) {
+        if (!item) return '';
+        if (!item.aptNm) return item.place_name || '';
+        const apt = String(item.aptNm).replace('아파트', '');
+        const place = String(item.place_name || '').replace('아파트', '');
+        return apt === place ? item.aptNm : `${item.aptNm}(${item.place_name})`;
+    }
+
+    /**
+     * 같은 좌표의 거래를 단지 하나로 묶는다.
+     * name: 표시용 이름(단지명이 여럿 섞이면 가장 많이 나온 이름), names: 섞인 이름 목록.
+     */
+    function aggregateData(points) {
+        const mapData = {};
+        (points || []).forEach(pt => {
+            if (!pt.lat || !pt.lng) return;
+            const key = keyOf(pt.lat, pt.lng);
+            if (!mapData[key]) {
+                mapData[key] = {
+                    lat: pt.lat, lng: pt.lng,
+                    address: pt.address, place_name: pt.place_name,
+                    aptNm: pt.aptNm, sggCd: pt.sggCd,
+                    count: 0, history: [], nameCounts: {},
+                };
+            }
+            const bucket = mapData[key];
+            bucket.count += 1;
+            bucket.history.push(pt);
+            const label = pt.aptNm || pt.place_name || '';
+            bucket.nameCounts[label] = (bucket.nameCounts[label] || 0) + 1;
+        });
+
+        Object.values(mapData).forEach(item => {
+            item.history.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+            const names = Object.entries(item.nameCounts)
+                .sort((a, b) => b[1] - a[1])
+                .map(([name]) => name)
+                .filter(Boolean);
+            item.names = names;
+            if (names.length) item.aptNm = names[0];
+            delete item.nameCounts;
+        });
+        return Object.values(mapData);
+    }
+
+    function computeStatsBy(aggregated, keyFn) {
+        const stats = {};
+        (aggregated || []).forEach(item => {
+            const key = keyFn(item);
+            if (!key) return;
+            stats[key] = (stats[key] || 0) + item.count;
+        });
+        return stats;
+    }
+
+    function sigunguStats(aggregated, nameByCode) {
+        return computeStatsBy(aggregated, item => nameByCode[item.sggCd] || '기타');
+    }
+
+    // 서울만 동 경계 데이터가 있다. 경기도는 '기타'로 모아 시군구 지도에서만 쓴다.
+    function dongStats(aggregated) {
+        return computeStatsBy(aggregated, item => {
+            if (!item.sggCd || !String(item.sggCd).startsWith('11')) return null;
+            const parts = item.address ? String(item.address).split(' ') : [];
+            return parts.length >= 3 ? `${parts[1]} ${parts[2]}` : null;
+        });
+    }
+
+    // -------------------- 색 / 클러스터 등급 -------------------- //
+    function computeBreaks(values) {
+        const positive = (values || []).filter(v => v > 0).sort((a, b) => a - b);
+        if (!positive.length) return [1, 1];
+        return [
+            positive[Math.floor(positive.length / 3)],
+            positive[Math.floor(positive.length * 2 / 3)] || positive[positive.length - 1],
+        ];
+    }
+
+    function choroColorScale(count, breaks) {
+        if (count <= 0) return '#dfe6e9';
+        if (count >= breaks[1]) return '#e74c3c';
+        if (count >= breaks[0]) return '#f1c40f';
+        return '#3498db';
+    }
+
+    function pinTier(count) {
+        if (count >= 10) return 'high';
+        if (count >= 3) return 'mid';
+        return 'low';
+    }
+
+    function clusterTier(total) {
+        if (total >= 50) return 'large';
+        if (total >= 10) return 'medium';
+        return 'small';
+    }
+
+    // -------------------- 수집 상태 배지 -------------------- //
+    function buildLastUpdatedStatus(meta, updatedText, nowMs) {
+        meta = meta || {};
+        const status = meta.status;
+        const latestDays = meta.latestDate ? daysSinceDateString(meta.latestDate, nowMs) : null;
+        const latestNote = meta.latestDate ? `최신 계약 ${formatDate(meta.latestDate)}` : '';
+
+        if (status === 'failed') {
+            const attempt = meta.lastAttemptText ? `${shortDateTime(meta.lastAttemptText)} 시도` : '이번 수집';
+            const success = meta.lastSuccessText || updatedText;
+            return {
+                tone: 'failed',
+                mainSuffix: ` · ${attempt}`,
+                sub: success ? `마지막 성공 ${shortDateTime(success)}` : '이전 데이터 표시 중',
+            };
+        }
+        if (status === 'partial') {
+            const failed = meta.failedDistricts || [];
+            return {
+                tone: 'warn',
+                mainSuffix: '',
+                sub: [`일부 지역 수집 실패${failed.length ? ` (${failed.length}개 구)` : ''}`, latestNote]
+                    .filter(Boolean).join(' · '),
+            };
+        }
+
+        const attemptHours = hoursSinceText(meta.lastAttemptText || updatedText, nowMs);
+        if (attemptHours != null && attemptHours >= 30) {
+            const days = Math.floor(attemptHours / 24);
+            return {
+                tone: 'warn',
+                mainSuffix: '',
+                sub: `${days > 0 ? days + '일 넘게 ' : ''}새 수집 없음${latestNote ? ' · ' + latestNote : ''}`,
+            };
+        }
+        if (latestDays != null && latestDays > 10) {
+            return { tone: 'warn', mainSuffix: '', sub: `${latestNote} · ${latestDays}일 전` };
+        }
+        return { tone: '', mainSuffix: '', sub: latestNote };
+    }
+
+    return {
+        keyOf, parseDateString, formatDate, getDaysDiff, shortDateTime, kstTextToDate,
+        hoursSinceText, daysSinceDateString, filterByPeriod, coveredDays,
+        dealAmountToUk, formatToUk, recordPriceUk, priceFilterActive, filterByPrice,
+        formatEok, priceRangeLabel, effectivePermitPeriod,
+        CHOSUNG_LIST, toChosung, isChosungOnly, keywordScore, searchScore, searchItems,
+        buildDisplayName, aggregateData, computeStatsBy, sigunguStats, dongStats,
+        computeBreaks, choroColorScale, pinTier, clusterTier, buildLastUpdatedStatus,
+    };
+});

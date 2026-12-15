@@ -99,13 +99,24 @@ LAWD_CD = [
 ]
 SEOUL_DISTRICTS = [d for d in LAWD_CD if d['code'].startswith('11')]
 
-REQUEST_TIMEOUT_SECONDS = 15
+REQUEST_TIMEOUT_SECONDS = 10
 PAGE_CONCURRENCY = 3      # 국토부 실거래가 API 페이지네이션 동시 요청 수
 GEOCODE_CONCURRENCY = 8   # 카카오 지오코딩 API 동시 요청 수 (두 크롤러가 공유)
 # 실제 실행에서 72개 구를 다 돌면 뒷부분(특히 경기도)에서 429(요청 과다)가 나는 걸 확인해서
-# 재시도로 흡수한다. 백오프 시간은 1초, 2초, 4초로 늘어난다.
-RATE_LIMIT_MAX_RETRIES = 5
+# 재시도로 흡수한다. 백오프는 2초, 4초, 8초로 늘리되 8초를 넘기지 않는다(예전에는 32초까지
+# 늘어나 216개 요청이 각각 62초씩 기다리며 실행이 4시간을 넘겼다).
+RATE_LIMIT_MAX_RETRIES = 3
 RATE_LIMIT_BACKOFF_BASE = 2
+RATE_LIMIT_BACKOFF_MAX = 8
+# 네트워크가 통째로 막혔을 때(2026-12-14 실행: 실거래 요청 216건 전부 타임아웃) 요청마다
+# 재시도를 다 돌면 4시간 넘게 걸린다. 연속 타임아웃이 이 값에 닿으면 즉시 실행을 중단한다.
+CIRCUIT_BREAKER_THRESHOLD = 20
+# 이번 수집 결과가 기존 데이터의 80%에도 못 미치면 정상 데이터를 축소본으로 덮어쓰지 않고
+# 저장을 중단한다(부분 실패가 쌓여 조용히 데이터가 줄어드는 것을 막는다).
+MIN_ACCEPTABLE_COLLECT_RATIO = 0.8
+# 90일 필터를 정확히 채우려면 현재월 + 이전 3개월을 받아야 한다(3개월만 받으면 90일 중
+# 14~28일이 비어 "거래 급감"처럼 보였다).
+DEAL_MONTHS_TO_COLLECT = 4
 
 # 토지거래허가는 구별/날짜별로 조회 가능한 최대 기간이 달라서(초과 시 에러 응답) 탐색으로 찾는다.
 # 90일에서 10일 단위로 좁혀가며 첫 성공 지점을 찾고, 거기서 1일 단위로 넓혀가며
@@ -114,6 +125,38 @@ RATE_LIMIT_BACKOFF_BASE = 2
 PERMIT_INITIAL_LOOKBACK_DAYS = 90
 PERMIT_COARSE_STEP_DAYS = 10
 PERMIT_FINE_STEP_DAYS = 1
+
+
+# -------------------- 서킷브레이커 (연속 타임아웃 시 빠른 중단) -------------------- #
+class CircuitBreakerOpen(RuntimeError):
+    """연속 타임아웃이 CIRCUIT_BREAKER_THRESHOLD에 닿아 수집을 중단했을 때 발생한다."""
+
+
+_consecutive_timeouts = 0
+
+
+def reset_circuit_breaker():
+    global _consecutive_timeouts
+    _consecutive_timeouts = 0
+
+
+def _record_network_success():
+    global _consecutive_timeouts
+    _consecutive_timeouts = 0
+
+
+def _record_network_timeout():
+    """타임아웃/연결 실패를 세고, 연속 임계치에 닿으면 CircuitBreakerOpen을 던진다."""
+    global _consecutive_timeouts
+    _consecutive_timeouts += 1
+    if _consecutive_timeouts >= CIRCUIT_BREAKER_THRESHOLD:
+        raise CircuitBreakerOpen(
+            f"연속 네트워크 실패 {_consecutive_timeouts}회 - 수집을 중단합니다."
+        )
+
+
+def _backoff_seconds(attempt):
+    return min(RATE_LIMIT_BACKOFF_BASE * (2 ** attempt), RATE_LIMIT_BACKOFF_MAX)
 
 
 # -------------------- HTTP 요청 (공용) -------------------- #
@@ -131,20 +174,23 @@ async def fetch_post(session, url, data=None, json_body=None, headers=None, max_
             async with session.post(url, **kwargs) as response:
                 if response.status != 200:
                     if attempt < max_retries:
-                        wait = RATE_LIMIT_BACKOFF_BASE * (2 ** attempt)
+                        wait = _backoff_seconds(attempt)
                         print(f"[재시도] {url} 상태 코드 {response.status}, {wait}초 후 재시도 ({attempt + 1}/{max_retries})")
                         await asyncio.sleep(wait)
                         continue
                     print(f"[오류] {url} 통신 실패 (상태 코드: {response.status})")
                     return None
+                _record_network_success()
                 return await response.text()
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             if attempt < max_retries:
-                wait = RATE_LIMIT_BACKOFF_BASE * (2 ** attempt)
+                wait = _backoff_seconds(attempt)
                 print(f"[재시도] {url} 요청 실패({e!r}), {wait}초 후 재시도 ({attempt + 1}/{max_retries})")
+                _record_network_timeout()
                 await asyncio.sleep(wait)
                 continue
             print(f"[오류] {url} 요청 실패({e!r}) 재시도 초과")
+            _record_network_timeout()
             return None
 
 
@@ -165,7 +211,7 @@ def load_json_cache(path):
 
 def save_json_cache(path, cache):
     with open(path, 'w', encoding='utf-8') as f:
-        json.dump(cache, f, ensure_ascii=False, indent=2)
+        json.dump(cache, f, ensure_ascii=False, separators=(',', ':'))
     print(f"캐시 파일 저장 완료: {path} ({len(cache)}개)")
 
 
@@ -186,10 +232,17 @@ def _load_existing_output(path):
     return existing if isinstance(existing, dict) else {}
 
 
+def existing_covered_from(path):
+    """기존 데이터 파일에 기록된 수집 범위 시작일. 이번 실행이 중단돼도 범위 표시를 잃지 않게 한다."""
+    return _load_existing_output(path).get("covered_from") or ""
+
+
 def _write_json_file(path, payload):
+    """프론트가 읽는 JSON은 공백 없이 저장한다("key": value → "key":value).
+    들여쓰기만 빼도 13MB → 9.7MB로 줄고, 데이터는 그대로다."""
     os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
     with open(path, 'w', encoding='utf-8') as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
+        json.dump(payload, f, ensure_ascii=False, separators=(',', ':'))
 
 
 def _record_key(record, fields):
@@ -628,7 +681,7 @@ async def fetch_page(session, semaphore, url, params, max_retries=RATE_LIMIT_MAX
                 async with session.get(url, params=params) as response:
                     if response.status == 429:
                         if attempt < max_retries:
-                            wait = RATE_LIMIT_BACKOFF_BASE * (2 ** attempt)
+                            wait = _backoff_seconds(attempt)
                             print(f"[재시도] {params['pageNo']}페이지 429(요청 과다), {wait}초 후 재시도 ({attempt + 1}/{max_retries})")
                             await asyncio.sleep(wait)
                             continue
@@ -637,15 +690,18 @@ async def fetch_page(session, semaphore, url, params, max_retries=RATE_LIMIT_MAX
                     if response.status != 200:
                         print(f"[오류] {params['pageNo']}페이지 통신 실패 (상태 코드: {response.status})")
                         return None, []
+                    _record_network_success()
                     text = await response.text()
                     break
             except (aiohttp.ClientError, asyncio.TimeoutError) as e:
                 if attempt < max_retries:
-                    wait = RATE_LIMIT_BACKOFF_BASE * (2 ** attempt)
+                    wait = _backoff_seconds(attempt)
                     print(f"[재시도] {params['pageNo']}페이지 요청 실패({e!r}), {wait}초 후 재시도 ({attempt + 1}/{max_retries})")
+                    _record_network_timeout()
                     await asyncio.sleep(wait)
                     continue
                 print(f"[오류] {params['pageNo']}페이지 요청 실패({e!r}) 재시도 초과")
+                _record_network_timeout()
                 return None, []
 
     try:
@@ -703,10 +759,59 @@ async def fetch_all_apt_trade_data(session, semaphore, api_key, lawd_cd, deal_ym
     return all_items, ok
 
 
-def target_deal_months(today):
-    last_month_end = today.replace(day=1) - timedelta(days=1)
-    two_months_ago_end = last_month_end.replace(day=1) - timedelta(days=1)
-    return [today.strftime("%Y%m"), last_month_end.strftime("%Y%m"), two_months_ago_end.strftime("%Y%m")]
+def target_deal_months(today, months=DEAL_MONTHS_TO_COLLECT):
+    """이번 달부터 거슬러 올라가며 수집할 계약월(YYYYMM) 목록.
+
+    프론트의 90일 필터를 실제로 채우려면 현재월 포함 4개월이 필요하다(예전 3개월 수집 때는
+    90일을 골라도 9/14~9/30 17일치가 아예 비어 있었다).
+    """
+    result = []
+    cursor = today.replace(day=1)
+    for _ in range(months):
+        result.append(cursor.strftime("%Y%m"))
+        cursor = (cursor - timedelta(days=1)).replace(day=1)
+    return result
+
+
+def covered_from_date(months):
+    """수집한 계약월 중 가장 이른 달의 1일(YYYYMMDD). 프론트가 실제 수집 범위를 표시한다."""
+    if not months:
+        return ""
+    oldest = min(months)
+    return f"{oldest}01"
+
+
+def is_cancelled_deal(record):
+    """국토부 응답의 cdealType == 'O'는 해제된 거래다. 집계에 넣으면 없는 거래가 생긴다."""
+    return str(record.get("cdealType", "") or "").strip().upper() == "O"
+
+
+def _coord(value):
+    """좌표는 소수점 6자리(약 0.1m)면 충분하다. JSON 크기를 줄이고 프론트 keyOf와도 맞춘다."""
+    try:
+        return round(float(value), 6)
+    except (TypeError, ValueError):
+        return value
+
+
+def duplicate_stats(records, fields):
+    """고유키 기준 고유 건수/중복 건수를 센다. "중복 신고"와 "별개 거래"를 데이터로 남기기 위함."""
+    seen = set()
+    duplicates = 0
+    for record in records:
+        key = _record_key(record, fields)
+        if key in seen:
+            duplicates += 1
+        else:
+            seen.add(key)
+    return len(seen), duplicates
+
+
+def should_abort_save(new_count, existing_count, min_ratio=MIN_ACCEPTABLE_COLLECT_RATIO):
+    """이번 결과가 기존 데이터의 min_ratio 미만이면 저장을 중단해야 하는가."""
+    if not existing_count:
+        return False
+    return new_count < existing_count * min_ratio
 
 
 async def geocode_trade_records(session, records, cache, stats, semaphore):
@@ -720,12 +825,11 @@ async def geocode_trade_records(session, records, cache, stats, semaphore):
                 "address": record["ADDRESS"],
                 "place_name": record["aptNm"] if place_name is None else place_name,
                 "aptNm": record["aptNm"],
-                "lat": lat,
-                "lng": lng,
+                "lat": _coord(lat),
+                "lng": _coord(lng),
                 "date": f"{record['dealYear']}{record['dealMonth'].zfill(2)}{record['dealDay'].zfill(2)}",
                 "sggCd": record["sggCd"],
                 "excluUseAr": record["excluUseAr"],
-                "dealingGbn": record["dealingGbn"],
                 "floor": record["floor"],
                 "dealAmount": record["dealAmount"],
             })
@@ -740,6 +844,17 @@ async def process_district_trade(session, district, target_months, page_semaphor
     fetched_ok = all(result_ok for _, result_ok in month_results)
     records = [item for page_items, _ in month_results for item in page_items]
 
+    # 해제된 거래(cdealType == 'O')는 집계에서 뺀다. 예전에는 이 필드를 아예 버려서
+    # 취소된 거래가 실거래로 남았다.
+    cancelled = 0
+    kept = []
+    for record in records:
+        if is_cancelled_deal(record):
+            cancelled += 1
+            continue
+        kept.append(record)
+    records = kept
+
     for record in records:
         record["ADDRESS"] = f"{district['kor_name']} {record['umdNm']} {record['jibun']}"
         record["sggCd"] = district["code"]
@@ -749,6 +864,7 @@ async def process_district_trade(session, district, target_months, page_semaphor
         "items": geocoded,
         "ok": fetched_ok,
         "fetched": len(records),
+        "cancelled": cancelled,
         "skipped_no_coord": len(records) - len(geocoded),
     }
 
@@ -763,6 +879,7 @@ async def crawl_trades(session, page_semaphore, geocode_semaphore, cache, stats)
     data = []
     failed_districts = []
     skipped_no_coord = 0
+    cancelled_deals = 0
 
     for district in LAWD_CD:
         # 한 구의 응답이 예상과 다른 형태(필드 누락 등)여도 나머지 구 수집은 계속되게 한다.
@@ -770,6 +887,8 @@ async def crawl_trades(session, page_semaphore, geocode_semaphore, cache, stats)
             result = await process_district_trade(
                 session, district, target_months, page_semaphore, geocode_semaphore, cache, stats
             )
+        except CircuitBreakerOpen:
+            raise
         except (KeyError, ValueError, TypeError, aiohttp.ClientError, asyncio.TimeoutError) as e:
             print(f"[오류] {district['code']} {district['kor_name']} 실거래 처리 실패, 건너뜀: {e}")
             failed_districts.append({
@@ -781,6 +900,7 @@ async def crawl_trades(session, page_semaphore, geocode_semaphore, cache, stats)
 
         data.extend(result["items"])
         skipped_no_coord += result["skipped_no_coord"]
+        cancelled_deals += result.get("cancelled", 0)
         if not result["ok"]:
             failed_districts.append({
                 "code": district["code"],
@@ -788,13 +908,24 @@ async def crawl_trades(session, page_semaphore, geocode_semaphore, cache, stats)
                 "reason": "request_failed",
             })
         print(f"[{district['code']}] {district['kor_name']} 실거래 {len(result['items'])}건"
-              + ("" if result["ok"] else " (일부 요청 실패)"))
+              + ("" if result["ok"] else " (일부 요청 실패)")
+              + (f" · 해제거래 {result['cancelled']}건 제외" if result.get("cancelled") else ""))
+
+    unique_keys, duplicate_rows = duplicate_stats(data, TRADE_DEDUPE_FIELDS)
+    if cancelled_deals:
+        print(f"[정리] 해제(cdealType=O) 거래 {cancelled_deals}건 제외")
+    if duplicate_rows:
+        print(f"[알림] 실거래 고유키 중복 {duplicate_rows}건 (고유 {unique_keys}건)")
 
     return {
         "data": data,
         "failed_districts": failed_districts,
         "skipped_no_coord": skipped_no_coord,
         "district_count": len(LAWD_CD),
+        "covered_from": covered_from_date(target_months),
+        "cancelled_deals": cancelled_deals,
+        "unique_keys": unique_keys,
+        "duplicate_rows": duplicate_rows,
     }
 
 
@@ -910,8 +1041,8 @@ async def geocode_permit_records(session, records, cache, stats, semaphore):
                 # 허가 데이터는 단지명이 없어 이름을 전부 카카오 검색에 의존한다. 아파트/주거시설
                 # 카테고리가 아니면(편의점·중개소 등) 이름을 비우고 '동 지번'으로 보여준다.
                 "place_name": place_name or address_display_label(record["ADDRESS"]),
-                "lat": lat,
-                "lng": lng,
+                "lat": _coord(lat),
+                "lng": _coord(lng),
                 "date": record["HNDL_YMD"],
                 "sggCd": record["SGG_CD"],
             })
@@ -949,6 +1080,8 @@ async def crawl_permits(session, geocode_semaphore, cache, stats, window_cache):
             result = await process_district_permit(
                 session, district, today, geocode_semaphore, cache, stats, window_cache
             )
+        except CircuitBreakerOpen:
+            raise
         except (KeyError, ValueError, TypeError, aiohttp.ClientError, asyncio.TimeoutError) as e:
             print(f"[오류] {district['code']} {district['kor_name']} 허가 처리 실패, 건너뜀: {e}")
             failed_districts.append({
@@ -969,11 +1102,17 @@ async def crawl_permits(session, geocode_semaphore, cache, stats, window_cache):
         print(f"[{district['code']}] {district['kor_name']} 토지거래허가 {len(result['items'])}건"
               + ("" if result["ok"] else " (조회 실패)"))
 
+    unique_keys, duplicate_rows = duplicate_stats(data, PERMIT_DEDUPE_FIELDS)
+    if duplicate_rows:
+        print(f"[알림] 허가 고유키 중복 {duplicate_rows}건 (고유 {unique_keys}건)")
+
     return {
         "data": data,
         "failed_districts": failed_districts,
         "skipped_no_coord": skipped_no_coord,
         "district_count": len(SEOUL_DISTRICTS),
+        "unique_keys": unique_keys,
+        "duplicate_rows": duplicate_rows,
     }
 
 
@@ -1009,16 +1148,28 @@ async def main():
     window_cache = load_json_cache(PERMIT_WINDOW_CACHE_PATH)
     trade_stats = {"api_call": 0, "cache_hit": 0}
     permit_stats = {"api_call": 0, "cache_hit": 0}
+    reset_circuit_breaker()
 
     timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS)
     page_semaphore = asyncio.Semaphore(PAGE_CONCURRENCY)
     geocode_semaphore = asyncio.Semaphore(GEOCODE_CONCURRENCY)
 
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        trade_result, permit_result = await asyncio.gather(
-            crawl_trades(session, page_semaphore, geocode_semaphore, cache, trade_stats),
-            crawl_permits(session, geocode_semaphore, cache, permit_stats, window_cache),
-        )
+    empty_trade_result = {"data": [], "failed_districts": [], "skipped_no_coord": 0,
+                          "district_count": len(LAWD_CD)}
+    empty_permit_result = {"data": [], "failed_districts": [], "skipped_no_coord": 0,
+                           "district_count": len(SEOUL_DISTRICTS)}
+    circuit_error = None
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            trade_result, permit_result = await asyncio.gather(
+                crawl_trades(session, page_semaphore, geocode_semaphore, cache, trade_stats),
+                crawl_permits(session, geocode_semaphore, cache, permit_stats, window_cache),
+            )
+    except CircuitBreakerOpen as e:
+        # 네트워크가 통째로 막혔다: 남은 요청을 계속 돌리지 않고 바로 끝낸다(예전엔 4시간 45분).
+        circuit_error = str(e)
+        print(f"[치명] {circuit_error}")
+        trade_result, permit_result = empty_trade_result, empty_permit_result
 
     print(f"실거래 완료: API 호출 {trade_stats['api_call']}회, 캐시 사용 {trade_stats['cache_hit']}회")
     print(f"허가 완료: API 호출 {permit_stats['api_call']}회, 캐시 사용 {permit_stats['cache_hit']}회")
@@ -1027,12 +1178,27 @@ async def main():
     print(f"허가 구별 공통 안전 조회기간: {permit_safe_days}일")
 
     attempt_at = _now_kst_text()
-    trade_status = classify_collection_status(trade_result)
-    permit_status = classify_collection_status(permit_result)
+    trade_status = "failed" if circuit_error else classify_collection_status(trade_result)
+    permit_status = "failed" if circuit_error else classify_collection_status(permit_result)
+
+    # 부분 실패로 데이터가 크게 줄었으면 정상 데이터를 축소본으로 덮어쓰지 않는다.
+    existing_trade_count = len(_load_existing_output(TRADE_DATA_FILE_PATH).get("data") or [])
+    abort_trade_save = False
+    if not circuit_error and should_abort_save(len(trade_result["data"]), existing_trade_count):
+        abort_trade_save = True
+        print(f"[치명] 이번 실거래 {len(trade_result['data'])}건은 기존 {existing_trade_count}건의 "
+              f"{int(MIN_ACCEPTABLE_COLLECT_RATIO * 100)}%에 못 미칩니다. 저장을 중단합니다.")
+        trade_result = empty_trade_result
+        trade_status = "failed"
 
     # 실패/부분 실패한 구는 이전 파일의 데이터를 유지한 채 성공한 구만 새 결과로 교체하고,
     # 이번 실행의 상태를 메타로 남겨 프론트가 '수집 실패·지연'을 표시할 수 있게 한다.
-    save_data(TRADE_DATA_FILE_PATH, trade_result["data"], meta={
+    save_data(TRADE_DATA_FILE_PATH, trade_result["data"], extra={
+        "covered_from": trade_result.get("covered_from") or existing_covered_from(TRADE_DATA_FILE_PATH),
+        "cancelled_deals": trade_result.get("cancelled_deals", 0),
+        "unique_keys": trade_result.get("unique_keys"),
+        "duplicate_rows": trade_result.get("duplicate_rows", 0),
+    }, meta={
         "status": trade_status,
         "failed_districts": trade_result["failed_districts"],
         "failed_sgg_cds": [d["code"] for d in trade_result["failed_districts"]],
@@ -1043,7 +1209,11 @@ async def main():
         "dedupe_fields": TRADE_DEDUPE_FIELDS,
         "keep_days": MERGE_KEEP_DAYS,
     })
-    save_data(PERMIT_DATA_FILE_PATH, permit_result["data"], extra={"safe_days": permit_safe_days}, meta={
+    save_data(PERMIT_DATA_FILE_PATH, permit_result["data"], extra={
+        "safe_days": permit_safe_days,
+        "unique_keys": permit_result.get("unique_keys"),
+        "duplicate_rows": permit_result.get("duplicate_rows", 0),
+    }, meta={
         "status": permit_status,
         "failed_districts": permit_result["failed_districts"],
         "failed_sgg_cds": [d["code"] for d in permit_result["failed_districts"]],
@@ -1058,21 +1228,28 @@ async def main():
     save_json_cache(PERMIT_WINDOW_CACHE_PATH, window_cache)
 
     summary = [
-        f"### 아파트핀 수집 결과 ({attempt_at} KST)",
+        f"### 얼마집 수집 결과 ({attempt_at} KST)",
         f"- 실거래 상태: **{trade_status}** · {collection_summary(trade_result, '실거래')}",
         f"- 허가 상태: **{permit_status}** · {collection_summary(permit_result, '허가')}",
         f"- 허가 공통 조회가능기간: {permit_safe_days}일",
+        f"- 수집 계약월: {', '.join(target_deal_months(date.today()))} (covered_from {trade_result.get('covered_from') or '-'})",
     ]
+    if circuit_error:
+        summary.append(f"- **중단**: {circuit_error}")
+    if abort_trade_save:
+        summary.append("- **저장 중단**: 실거래 수집량이 기존 데이터의 80% 미만")
     print("\n".join(summary))
     write_github_step_summary(summary)
 
+    # 수집을 중단해야 하는 상황은 워크플로를 빨간불로 끝낸다(그래야 대응을 한다).
+    # 단 "전면 0건"만인 경우는 상태 메타를 저장소에 올려야 화면에 흔적이 남으므로
+    # 기본값은 0이고, 파이프라인에서 막아야 하는 환경에서는 HOWMUCH_STRICT_EXIT=1을 쓴다.
+    if circuit_error or abort_trade_save:
+        sys.exit(1)
     if trade_status == "failed" or permit_status == "failed":
         print("[치명] 수집이 전면 실패했습니다. 기존 데이터를 유지하고 상태 메타만 기록했습니다.")
         print("[치명] 화면에는 '수집 실패' 배지가 표시됩니다.")
-        # 종료 코드를 1로 하면 워크플로의 다음 스텝(커밋·푸시)이 건너뛰어져서, 방금 기록한
-        # 실패 상태 메타조차 저장소에 올라가지 않는다(그러면 화면에 아무 흔적이 없다).
-        # 그래서 기본값은 0이고, 파이프라인에서 빨간불로 막아야 하는 환경에서는 아래를 쓴다.
-        if os.getenv("APT_PIN_STRICT_EXIT") == "1":
+        if os.getenv("HOWMUCH_STRICT_EXIT") == "1" or os.getenv("APT_PIN_STRICT_EXIT") == "1":
             sys.exit(1)
 
 
