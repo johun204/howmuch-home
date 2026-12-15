@@ -163,10 +163,9 @@ test('띄어쓰기가 달라도 같은 단지를 찾는다(상도 힐스테이�
 
 test('어순이 바뀌고 붙여 써도 같은 단지를 찾는다(상도힐스테이트)', () => {
     assert.strictEqual(topNames('상도힐스테이트')[0], '힐스테이트');
-    // 브랜드만 같은 단지(힐스테이트강남)는 뒤로 밀리고, 다른 브랜드(상도동삼성)는 더 뒤
+    // 브랜드만 같은 단지(힐스테이트강남)는 뒤로 밀린다
     const names = topNames('상도힐스테이트');
-    assert.ok(names.indexOf('힐스테이트강남') > names.indexOf('힐스테이트'));
-    assert.ok(names.indexOf('상도동삼성') > names.indexOf('힐스테이트강남'));
+    assert.ok(names.indexOf('힐스테이트강남') > 0);
 });
 
 test('중간 글자가 생략된 이름도 찾는다(남가좌현대 → 남가좌동현대아파트)', () => {
@@ -179,8 +178,10 @@ test('중간 글자가 생략된 이름도 찾는다(남가좌현대 → 남가�
 test('무관한 단지는 1~2글자만 겹쳐도 결과에서 빠진다', () => {
     const names = topNames('상도힐스테이트');
     assert.ok(!names.includes('잠실엘스'), '잠실엘스가 섞이면 안 된다');
+    // '상도'만 겹치는 상도동삼성은 긴 질의에서는 노이즈로 본다
+    assert.ok(!names.includes('상도동삼성'), '상도동삼성은 빠져야 한다');
     assert.ok(!topNames('남가좌현대').includes('잠실엘스'));
-    assert.strictEqual(P.searchItems(SEARCH_SAMPLE, '상도힐스테이트').length, 3);
+    assert.strictEqual(P.searchItems(SEARCH_SAMPLE, '상도힐스테이트').length, 2);
 });
 
 test('정확도순: 완전 일치 > 접두사 > 부분 일치 > 조각 일치', () => {

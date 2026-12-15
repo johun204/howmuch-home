@@ -581,13 +581,15 @@
             }
         }
 
-        // 마지막 보루: 2글자 이상 연속 일치만 인정(1글자 우연 일치는 노이즈).
+        // 마지막 보루: 연속 일치만 인정한다(1~2글자 우연 일치는 노이즈).
+        // 질의가 길수록 더 긴 조각을 요구해 '상도힐스테이트'에 '상도동삼성'이 끼지 않게 한다.
+        const minRun = query.compact.length >= 5 ? 3 : 2;
         let run = 0;
         for (const name of targets.names) run = Math.max(run, longestCommonRun(query.compact, name));
-        if (run >= 2) return Math.max(best, SEARCH_SCORE.WEAK_NAME + run * 20);
+        if (run >= minRun) return Math.max(best, SEARCH_SCORE.WEAK_NAME + run * 20);
         if (targets.address) {
             const addressRun = longestCommonRun(query.compact, targets.address);
-            if (addressRun >= 2) return Math.max(best, SEARCH_SCORE.WEAK_ADDRESS + addressRun * 10);
+            if (addressRun >= minRun) return Math.max(best, SEARCH_SCORE.WEAK_ADDRESS + addressRun * 10);
         }
         return best;
     }
