@@ -22,8 +22,8 @@
     const SIGUNGU_NAME_MAX_LEVEL = 11;
     const VIEWPORT_BUFFER_RATIO = 0.5;
     const TOAST_DURATION_MS = 10000;
-    const CHORO_BASE_FILL_OPACITY = 0.34;
-    const CHORO_MIN_FILL_OPACITY = 0.045;
+    const CHORO_BASE_FILL_OPACITY = 0.42;
+    const CHORO_MIN_FILL_OPACITY = 0.05;
     const SEARCH_PAGE = 30;
     const STORAGE_KEY = 'howmuch-home.state.v1';
 
@@ -371,7 +371,7 @@
             const permitOnlySeoul = isPermit && !feature.isSeoul;
             const count = permitOnlySeoul ? 0 : (statsSgg[feature.statKey] || 0);
             const style = {
-                fillColor: permitOnlySeoul ? '#e3e7ea' : P.choroColorScale(count, breaksSgg),
+                fillColor: permitOnlySeoul ? '#e3e7ea' : P.choroColorScale(count, breaksSgg, currentMode),
                 fillOpacity: opacityFor(permitOnlySeoul ? 0.5 : (count > 0 ? CHORO_BASE_FILL_OPACITY : CHORO_MIN_FILL_OPACITY)),
                 strokeColor: markerTier ? '#95a5a6' : '#ffffff',
                 strokeWeight: markerTier ? 2.5 : 2,
@@ -384,7 +384,7 @@
             const show = dongTier && boundsIntersect(feature.bounds, view);
             const count = statsDong[feature.statKey] || 0;
             const style = {
-                fillColor: P.choroColorScale(count, breaksDong),
+                fillColor: P.choroColorScale(count, breaksDong, currentMode),
                 fillOpacity: opacityFor(count > 0 ? CHORO_BASE_FILL_OPACITY : CHORO_MIN_FILL_OPACITY),
                 strokeColor: markerTier ? '#95a5a6' : '#ffffff',
                 strokeWeight: markerTier ? 2.5 : 1.5,

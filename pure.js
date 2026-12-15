@@ -462,11 +462,15 @@
         ];
     }
 
-    function choroColorScale(count, breaks) {
-        if (count <= 0) return '#dfe6e9';
-        if (count >= breaks[1]) return '#e74c3c';
-        if (count >= breaks[0]) return '#f1c40f';
-        return '#3498db';
+    function choroColorScale(count, breaks, mode) {
+        // 화이트+네이비+에메랄드(실거래)/인디고(허가) 팔레트
+        const ramp = mode === 'permit'
+            ? { zero: '#e8edf3', low: '#c7d2fe', mid: '#818cf8', high: '#4338ca' }
+            : { zero: '#e8edf3', low: '#a7f3d0', mid: '#34d399', high: '#0f766e' };
+        if (count <= 0) return ramp.zero;
+        if (count >= breaks[1]) return ramp.high;
+        if (count >= breaks[0]) return ramp.mid;
+        return ramp.low;
     }
 
     function pinTier(count) {

@@ -189,9 +189,11 @@ test('buildDisplayName은 단지명과 카카오 이름이 다르면 함께 보�
 // -------------------- 색/등급 -------------------- //
 test('computeBreaks/choroColorScale는 3단계 색을 만든다', () => {
     const breaks = P.computeBreaks([1, 2, 3, 4, 5, 6]);
-    assert.strictEqual(P.choroColorScale(0, breaks), '#dfe6e9');
-    assert.strictEqual(P.choroColorScale(1, breaks), '#3498db');
-    assert.strictEqual(P.choroColorScale(6, breaks), '#e74c3c');
+    assert.strictEqual(P.choroColorScale(0, breaks), '#e8edf3');
+    assert.strictEqual(P.choroColorScale(1, breaks), '#a7f3d0');
+    assert.strictEqual(P.choroColorScale(6, breaks), '#0f766e');
+    // 허가 모드는 인디고 팔레트로 구분한다
+    assert.strictEqual(P.choroColorScale(6, breaks, 'permit'), '#4338ca');
 });
 
 test('pinTier/clusterTier는 건수에 따라 등급을 준다', () => {

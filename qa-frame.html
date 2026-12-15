@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes" />
+    <title>얼마집 - 아파트 실거래가 지도</title>
+    <meta name="description" content="서울·경기 아파트 실거래가와 토지거래허가 정보를 카카오맵에서 한눈에 확인하는 얼마집.">
+
+    <!-- 카카오톡 등 링크 공유 시 미리보기에 쓰이는 Open Graph 태그 -->
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="얼마집">
+    <meta property="og:description" content="서울·경기 아파트 실거래가와 토지거래허가 정보를 카카오맵에서 한눈에 확인하는 얼마집.">
+    <meta property="og:image" content="./images/icon-512.png">
+
+    <link rel="icon" type="image/png" sizes="16x16" href="./images/favicon-16x16.png">
+    <link rel="icon" type="image/png" sizes="32x32" href="./images/icon-32.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="./images/icon-180.png">
+    <link rel="manifest" href="./site.webmanifest">
+    <meta name="theme-color" content="#0f172a">
+    <meta name="color-scheme" content="light">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="얼마집">
+
+    <link rel="preconnect" href="https://dapi.kakao.com">
+    <link rel="stylesheet" href="./style.css?v=qa3">
+</head>
+<body>
+
+    <div id="loading" role="status"><span class="spinner" aria-hidden="true"></span> 데이터 불러오는 중...</div>
+
+    <button class="ranking-trigger-btn" id="rankingTrigger" aria-label="단지 순위 열기">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v2h3v3a4 4 0 0 1-4 4h-.6A5 5 0 0 1 13 15.9V18h3v2H8v-2h3v-2.1A5 5 0 0 1 7.6 12H7a4 4 0 0 1-4-4V5h3V3Zm0 4H5v1a2 2 0 0 0 2 2V7Zm12 0v3a2 2 0 0 0 2-2V7h-2Z"/></svg>
+    </button>
+
+    <div class="ranking-panel" id="rankingPanel" role="dialog" aria-label="단지 순위">
+        <div class="ranking-header" role="tablist">
+            <div class="ranking-tab active" role="tab" data-tab="overall" tabindex="0">전체 순위</div>
+            <div class="ranking-tab" role="tab" data-tab="district1" tabindex="0">서울</div>
+            <div class="ranking-tab" role="tab" data-tab="district2" tabindex="0">경기도</div>
+            <button class="ranking-close-btn" id="rankingClose" aria-label="순위 닫기">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4 6.4 5Z"/></svg>
+            </button>
+        </div>
+        <div class="ranking-sort" id="rankSort" role="group" aria-label="순위 정렬 기준">
+            <button class="rank-sort-btn active" data-sort="count" aria-pressed="true">거래 많은 순</button>
+            <button class="rank-sort-btn" data-sort="price" aria-pressed="false">최고가 순</button>
+            <button class="rank-sort-btn" data-sort="recent" aria-pressed="false">최근 거래 순</button>
+        </div>
+        <div class="ranking-content" id="rankingContent"></div>
+    </div>
+
+    <div class="mode-toggle" id="modeToggle" role="group" aria-label="데이터 종류">
+        <button class="mode-btn active" id="modeTrade" data-mode="trade" aria-pressed="true">실거래가</button>
+        <button class="mode-btn" id="modePermit" data-mode="permit" aria-pressed="false">토지거래허가</button>
+    </div>
+
+    <div class="top-container">
+        <div class="filter-group" id="filterGroup" role="group" aria-label="기간 필터">
+            <button class="filter-btn" data-period="90" id="btn90">90일</button>
+            <button class="filter-btn active" data-period="60" id="btn60">60일</button>
+            <button class="filter-btn" data-period="30" id="btn30">30일</button>
+            <button class="filter-btn" data-period="7" id="btn7">7일</button>
+            <button class="price-trigger-btn" id="priceTrigger" aria-label="금액 범위 설정" aria-expanded="false" title="금액 범위 설정">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4-2v-4L3 5Z"/></svg><span id="priceTriggerLabel">금액</span>
+            </button>
+            <button class="search-trigger-btn" id="searchTrigger" aria-label="단지 검색">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 3a7.5 7.5 0 0 1 5.9 12.1l4.8 4.8-1.4 1.4-4.8-4.8A7.5 7.5 0 1 1 10.5 3Zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11Z"/></svg>
+            </button>
+        </div>
+        <div class="search-group" id="searchGroup">
+            <input type="text" class="search-input" id="searchInput" placeholder="아파트명, 주소 또는 초성 (예: ㅈㅅㄹ)" aria-label="아파트명·주소·초성 검색" autocomplete="off">
+            <button class="close-search-btn" id="searchClose" aria-label="검색 닫기">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4 6.4 5Z"/></svg>
+            </button>
+        </div>
+        <div class="search-results" id="searchResults" role="listbox" aria-label="검색 결과"></div>
+        <!-- 금액(억원) 범위 필터: 실거래 금액이 있는 거래에만 적용된다(허가 데이터에는 금액이 없음) -->
+        <div class="price-panel" id="pricePanel">
+            <div class="price-panel-head">금액 범위 <span class="price-unit-note">(억원)</span></div>
+            <div class="price-presets">
+                <button class="price-chip" data-min="" data-max="">전체</button>
+                <button class="price-chip" data-min="" data-max="5">~5억</button>
+                <button class="price-chip" data-min="5" data-max="10">5~10억</button>
+                <button class="price-chip" data-min="10" data-max="20">10~20억</button>
+                <button class="price-chip" data-min="20" data-max="">20억~</button>
+            </div>
+            <div class="price-inputs">
+                <input type="number" id="priceMinInput" class="price-input" placeholder="최소" min="0" step="0.5" inputmode="decimal" aria-label="최소 금액(억원)">
+                <span class="price-tilde">~</span>
+                <input type="number" id="priceMaxInput" class="price-input" placeholder="최대" min="0" step="0.5" inputmode="decimal" aria-label="최대 금액(억원)">
+                <span class="price-input-unit">억</span>
+            </div>
+            <div class="price-actions">
+                <button class="price-reset-btn" id="priceReset">초기화</button>
+                <button class="price-apply-btn" id="priceApply">적용</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="noticeBanner" class="notice-banner" role="status" hidden></div>
+
+    <div id="last-updated" class="last-updated"></div>
+
+    <button class="gps-btn" id="gpsBtn" aria-label="내 위치로 이동" title="내 위치로 이동">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v3.1a7 7 0 0 1 6.9 6.9H22v2h-3.1A7 7 0 0 1 12 20.9V22h-2v-1.1A7 7 0 0 1 3.1 14H2v-2h1.1A7 7 0 0 1 10 5.1V2h2Zm-1 5a5 5 0 1 0 0 10 5 5 0 0 0 0-10Zm0 3a2 2 0 1 1 0 4 2 2 0 0 1 0-4Z"/></svg>
+    </button>
+
+    <div id="map"></div>
+
+    <!-- 단지 상세: 지도 위 고정 카드(상단 바에 가려지지 않고 닫기 버튼이 항상 눌린다) -->
+    <section class="detail-card" id="detailCard" aria-hidden="true" aria-label="단지 상세">
+        <div class="detail-head">
+            <div class="detail-title-wrap">
+                <h2 id="detailTitle"></h2>
+                <p id="detailAddr"></p>
+            </div>
+            <button class="detail-close-btn" id="detailClose" aria-label="상세 닫기">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4 6.4 5Z"/></svg>
+            </button>
+        </div>
+        <div class="detail-body" id="detailBody"></div>
+    </section>
+
+    <noscript>얼마집은 지도 화면을 그리기 위해 JavaScript가 필요합니다.</noscript>
+
+    <script src="https://dapi.kakao.com/v2/maps/sdk.js?appkey=be7abb491ac71e31b8f29ba65306ebd9&libraries=clusterer&autoload=false"></script>
+    <script src="./pure.js?v=qa3"></script>
+    <script src="./app.js?v=qa3"></script>
+    <script>
+    // QA 프레임용 오류 수집기 (배포 검증 후 제거)
+    window.__qaErrors = [];
+    window.__qaFailed = [];
+    window.addEventListener('error', e => {
+        window.__qaErrors.push(String(e.message || e.error));
+    });
+    window.addEventListener('unhandledrejection', e => {
+        window.__qaErrors.push('promise: ' + String(e.reason));
+    });
+    const __origError = console.error;
+    console.error = function () {
+        window.__qaErrors.push(Array.prototype.join.call(arguments, ' '));
+        return __origError.apply(console, arguments);
+    };
+    window.addEventListener('load', () => {
+        performance.getEntriesByType('resource').forEach(r => {
+            if (r.responseStatus && r.responseStatus >= 400) window.__qaFailed.push(r.name + ' ' + r.responseStatus);
+        });
+    });
+    </script>
+</body>
+</html>

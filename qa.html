@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>얼마집 UI 검증 프레임</title>
+<style>
+  body { margin: 0; background: #0f172a; font-family: -apple-system, sans-serif; }
+  .row { display: flex; gap: 16px; padding: 12px; align-items: flex-start; }
+  .frame { background: #fff; border-radius: 10px; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,.4); }
+  .label { color: #94afc7; font-size: 12px; padding: 4px 6px; }
+  iframe { display: block; border: 0; }
+</style>
+</head>
+<body>
+  <div class="row">
+    <div>
+      <div class="label">데스크톱 1280×800</div>
+      <div class="frame"><iframe id="desk" src="./qa-frame.html?frame=desk" width="1280" height="800"></iframe></div>
+    </div>
+    <div>
+      <div class="label">모바일 390×844</div>
+      <div class="frame"><iframe id="mob" src="./qa-frame.html?frame=mob" width="390" height="844"></iframe></div>
+    </div>
+  </div>
+  <script>
+    window.__report = () => {
+      const out = {};
+      ['desk', 'mob'].forEach(id => {
+        const w = document.getElementById(id).contentWindow;
+        out[id] = {
+          errors: (w.__qaErrors || []).slice(),
+          failed: (w.__qaFailed || []).slice(),
+          level: w.document.getElementById('map') ? w.document.getElementById('map').dataset.level : null,
+          pins: w.document.querySelectorAll('#map img[src^="data:image/svg"]').length,
+          detail: !!w.document.querySelector('#detailCard.show'),
+          ranking: !!w.document.querySelector('#rankingPanel.show'),
+          search: !!w.document.querySelector('#searchResults') && w.document.querySelector('#searchResults').style.display,
+          price: !!w.document.querySelector('#pricePanel.show'),
+        };
+      });
+      return out;
+    };
+  </script>
+</body>
+</html>
