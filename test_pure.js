@@ -542,6 +542,19 @@ test('sortPoints는 가격이 없는 단지를 어느 방향에서든 뒤로 보
     assert.strictEqual(P.sortPoints([noPrice, withPrice], 'price', 'asc').map(p => p.aptNm).join(''), 'PN');
 });
 
+test('sortPoints는 등락률이 없는(-) 단지를 가격변동률순 어느 방향에서든 뒤로 보낸다', () => {
+    const up = { aptNm: 'U', count: 1, address: 'u', changePct: 2.4 };
+    const down = { aptNm: 'D', count: 9, address: 'd', changePct: -1.8 };
+    const none = { aptNm: 'N', count: 99, address: 'n', changePct: null };
+    // 내림차순: 상승 → 하락 → '-'(비교 쌍 없음)
+    assert.strictEqual(P.sortPoints([none, down, up], 'change', 'desc').map(p => p.aptNm).join(''), 'UDN');
+    // 오름차순: 하락 → 상승 → '-'가 여전히 맨 뒤
+    assert.strictEqual(P.sortPoints([none, down, up], 'change', 'asc').map(p => p.aptNm).join(''), 'DUN');
+    // 비교 불가(undefined)도 같은 규칙
+    const bare = { aptNm: 'B', count: 50, address: 'b' };
+    assert.strictEqual(P.sortPoints([bare, up], 'change', 'asc').map(p => p.aptNm).join(''), 'UB');
+});
+
 test('pointSummary는 허가(금액 없음) 단지의 최근 날짜를 잃지 않는다', () => {
     const permitPoint = { aptNm: 'P', count: 3, history: [{ date: '20261209' }, { date: '20261120' }, { date: '20261201' }] };
     const summary = P.pointSummary(permitPoint);
@@ -659,24 +672,36 @@ test('computeChangeIndex는 단지·구·동 등락률을 한 번에 색인한�
     assert.ok(Math.abs(index.gu['수원시'] - 5) < 1e-9);
     assert.ok(Math.abs(index.dong['마포구 아현동']) < 1e-9);
     assert.strictEqual(index.dong['경기도 수원시 팔달구 3'], undefined);   // 서울 동만 만든다
-    // 비교 쌍이 없는 단지는 0으로 남는다(색인에서 빠지지 않는다)
+    // 비교 쌍이 없는 단지는 null로 남는다('-' 표시·가격변동률순 맨 뒤)
     const bare = P.computeChangeIndex([{ lat: 37.5, lng: 127, sggCd: '11440', history: [] }], ref, { 11440: '마포구' });
-    assert.strictEqual(bare.complex[P.keyOf(37.5, 127)], 0);
+    assert.strictEqual(bare.complex[P.keyOf(37.5, 127)], null);
     assert.deepStrictEqual(bare.gu, {});
 });
 
-test('formatChangePct/changeDirection은 부호와 방향을 쓴다', () => {
+test('formatChangePct/changeDirection은 부호와 방향을 쓰고 0%·비교 불가는 - 로 보인다', () => {
     assert.strictEqual(P.formatChangePct(2.06), '▲+2.1%');
-    assert.strictEqual(P.formatChangePct(0.04), '0%');
-    assert.strictEqual(P.formatChangePct(0), '0%');
     assert.strictEqual(P.formatChangePct(-1.44), '▼-1.4%');
-    assert.strictEqual(P.formatChangePct(null), '0%');
+    // 변동률 0%(반올림해 0.0)은 '0%'가 아니라 하이픈
+    assert.strictEqual(P.formatChangePct(0.04), '-');
+    assert.strictEqual(P.formatChangePct(0), '-');
+    assert.strictEqual(P.formatChangePct(-0.04), '-');
+    // 비교 불가/미산출도 하이픈
+    assert.strictEqual(P.formatChangePct(null), '-');
+    assert.strictEqual(P.formatChangePct(undefined), '-');
+    assert.strictEqual(P.formatChangePct(NaN), '-');
     assert.strictEqual(P.changeDirection(3.2), 'up');
     assert.strictEqual(P.changeDirection(-1.8), 'down');
     assert.strictEqual(P.changeDirection(0.01), 'flat');
+    assert.strictEqual(P.changeDirection(null), 'flat');
     assert.strictEqual(P.changePinColor(3.2), '#ef4444');
     assert.strictEqual(P.changePinColor(-1.8), '#2563eb');
     assert.strictEqual(P.changePinColor(0), '#64748b');
+    // 정렬용 값은 null을 보존한다(0으로 뭉개지 않는다)
+    assert.strictEqual(P.changeValue(0), 0);
+    assert.strictEqual(P.changeValue(null), null);
+    assert.strictEqual(P.changeValue(undefined), null);
+    assert.strictEqual(P.changeValue(''), null);
+    assert.strictEqual(P.changeValue('1.5'), 1.5);
 });
 
 test('changeColorScale/changeLegend는 하락 파랑~보합 회색~상승 빨강 7단계를 만든다', () => {
@@ -706,9 +731,84 @@ test('pinContent는 등락률 모드에서 핀 위에 ▲+2.1%와 최근가를 �
     assert.strictEqual(content.tone, 'up');
     assert.strictEqual(content.top, '▲+2.1%');
     assert.strictEqual(content.main, '17.1억');
-    assert.strictEqual(content.name, '래미안 (▲+2.1%)');
+    // 마커 아래 배지는 거래량 모드와 같은 '단지명 (N건)' (등락률은 핀 위 박스에만)
+    assert.strictEqual(content.name, '래미안 (4건)');
     // 거래량 모드는 기존 그대로
     assert.strictEqual(P.pinContent(point, 'trade', 'count').kind, 'trade');
+    // 비교 불가 단지는 핀 위가 '-'이고 배지는 건수를 그대로 쓴다
+    const bare = P.pinContent({ aptNm: '한강', place_name: '한강', count: 2, changePct: null }, 'trade', 'change');
+    assert.strictEqual(bare.top, '-');
+    assert.strictEqual(bare.tone, 'flat');
+    assert.strictEqual(bare.name, '한강 (2건)');
+});
+
+test('medianPyeongPrice/priceFor84Uk는 평당가 중앙값과 84㎡ 환산가를 낸다', () => {
+    // 33.05785㎡ = 10평, 66.1157㎡ = 20평 (평당가 = 거래가 ÷ 평 수)
+    const record = (area, amount) => ({ date: '20261201', excluUseAr: area, dealAmount: amount });
+    const pyeongRecord = [
+        record('33.05785', '50,000'),   // 5,000만/평
+        record('66.1157', '140,000'),   // 7,000만/평
+        record('66.1157', '80,000'),    // 4,000만/평
+    ];
+    // 홀수 건: 가운데 값
+    assert.strictEqual(P.medianPyeongPrice([{ count: 3, history: pyeongRecord }]), 5000);
+    // 짝수 건: 가운데 두 값의 평균
+    const evenHistory = pyeongRecord.concat([record('33.05785', '30,000')]);   // 3,000만/평
+    assert.strictEqual(P.medianPyeongPrice([{ count: 4, history: evenHistory }]), 4500);
+    // 극단치 1건(평당 5억)이 들어와도 중앙값은 그대로다
+    const withOutlier = evenHistory.concat([record('33.05785', '500,000')]);
+    assert.strictEqual(P.medianPyeongPrice([{ count: 5, history: withOutlier }]), 5000);
+    // 금액·면적이 없는 거래(허가 데이터)만 있으면 null → '-'
+    assert.strictEqual(P.medianPyeongPrice([{ count: 1, history: [{ date: '20261209' }] }]), null);
+    assert.strictEqual(P.medianPyeongPrice([]), null);
+    // 84㎡ 환산가 = 중앙 평당가 × (84 ÷ 3.305785) → 억
+    assert.strictEqual(P.priceFor84Uk(5000), 12.71);   // 5,000만 × 25.41평 = 12.7억
+    assert.strictEqual(P.priceFor84Uk(null), null);
+    assert.strictEqual(P.format84Price(12.7), '12.7억');
+    assert.strictEqual(P.format84Price(9), '9.0억');
+    assert.strictEqual(P.format84Price(null), '-');
+    assert.strictEqual(P.formatPyeongPrice(12762), '평당 12,762만');
+    assert.strictEqual(P.formatPyeongPrice(null), '-');
+});
+
+test('districtRows는 구별 건수·중앙 평당가·84㎡ 환산가·등락률을 묶는다', () => {
+    const record = (area, amount) => ({ date: '20261201', excluUseAr: area, dealAmount: amount });
+    const points = [
+        { count: 2, sggCd: '11440', history: [record('33.05785', '50,000'), record('66.1157', '140,000')] },
+        { count: 3, sggCd: '11440', history: [record('66.1157', '80,000')] },
+        { count: 4, sggCd: '41111', history: [record('66.1157', '100,000')] },
+    ];
+    const nameOf = item => ({ 11440: '마포구', 41111: '수원시' }[item.sggCd] || '기타');
+    const rows = P.districtRows(points, nameOf, { '마포구': 2.06 });
+    assert.strictEqual(rows.length, 2);
+    const mapo = rows.find(row => row.name === '마포구');
+    const suwon = rows.find(row => row.name === '수원시');
+    assert.strictEqual(mapo.count, 5);
+    // [4,000 / 5,000 / 7,000]만 → 중앙값 5,000만/평, 84㎡ 환산 12.7억
+    assert.strictEqual(mapo.pyeongPrice, 5000);
+    assert.strictEqual(mapo.price84Uk, 12.71);
+    assert.strictEqual(mapo.changePct, 2.06);
+    // 등락률 색인에 없는 구는 null → '-'
+    assert.strictEqual(suwon.count, 4);
+    assert.strictEqual(suwon.changePct, null);
+    assert.strictEqual(P.districtRows([], nameOf, {}).length, 0);
+});
+
+test('sortDistricts는 거래량·평당가·등락률을 내림/오름차순으로 정렬하고 null은 뒤로 보낸다', () => {
+    const a = { name: 'A', count: 5, pyeongPrice: 3000, price84Uk: 7.6, changePct: 1.2 };
+    const b = { name: 'B', count: 9, pyeongPrice: null, price84Uk: null, changePct: null };
+    const c = { name: 'C', count: 3, pyeongPrice: 4000, price84Uk: 10.2, changePct: -2 };
+    const names = (key, dir) => P.sortDistricts([a, b, c], key, dir).map(row => row.name).join('');
+    assert.strictEqual(names('volume'), 'BAC');
+    assert.strictEqual(names('volume', 'desc'), 'BAC');
+    assert.strictEqual(names('volume', 'asc'), 'CAB');
+    assert.strictEqual(names('price', 'desc'), 'CAB');   // 평당가 없는 구는 뒤
+    assert.strictEqual(names('price', 'asc'), 'ACB');
+    assert.strictEqual(names('change', 'desc'), 'ACB');
+    assert.strictEqual(names('change', 'asc'), 'CAB');
+    // 동률은 거래량 많은 순 → 이름 순
+    const tie = [{ name: 'Z', count: 1, pyeongPrice: 5000 }, { name: 'Y', count: 7, pyeongPrice: 5000 }];
+    assert.strictEqual(P.sortDistricts(tie, 'price', 'desc').map(row => row.name).join(''), 'YZ');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

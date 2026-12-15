@@ -38,8 +38,8 @@
         trade: { head: '#ffffff', headText: '#0f172a', body: '#059669', bodyText: '#ffffff' },
         permit: { head: '#ffffff', headText: '#0f172a', body: '#4338ca', bodyText: '#ffffff' },
     };
-    // 등각률 모드 핀: 몸통 색이 곷 등각 방향(상승 빨강 / 하락 파랑 / 보합 회색)을 말한다.
-    // 머리(흰 박스)에는 등각률, 몸통에는 최근 실거래가를 쓴다.
+    // 등락률 모드 핀: 몸통 색이 핀 등락 방향(상승 빨강 / 하락 파랑 / 보합 회색)을 말한다.
+    // 머리(흰 박스)에는 등락률, 몸통에는 최근 실거래가를 쓴다.
     const CHANGE_PIN_THEME = {
         up: { head: '#ffffff', headText: '#dc2626', body: '#ef4444', bodyText: '#ffffff' },
         down: { head: '#ffffff', headText: '#2563eb', body: '#2563eb', bodyText: '#ffffff' },
@@ -52,7 +52,7 @@
     // -------------------- 상태 -------------------- //
     let map = null;
     let currentMode = 'trade';          // 'trade' | 'permit'
-    let currentView = 'count';          // 'count'(거래량) | 'change'(등각률) — 실거래가 모드 한정
+    let currentView = 'count';          // 'count'(거래량) | 'change'(등락률) — 실거래가 모드 한정
     let currentPeriod = '60';
     let priceMin = null;
     let priceMax = null;
@@ -103,7 +103,7 @@
     let areaMax = null;
     let legendCollapsed = false;   // 히트맵 범례를 옆으로 접었는지(기본 펼침, localStorage 저장)
 
-    // 등각률 색인(단지·구·동)과 그 기준일. 금액·면적 필터가 바뀔 때만 다시 계산한다.
+    // 등락률 색인(단지·구·동)과 그 기준일. 금액·면적 필터가 바뀔 때만 다시 계산한다.
     let changeIndex = { complex: {}, gu: {}, dong: {} };
     let changeIndexKey = '';
     let tradeLatestDealDate = null;
@@ -358,7 +358,7 @@
 
     /**
      * 폴리곤·라벨 표시. labelMode: 'count' (이름+건수) / 'zero' (0건 · 이름만 연하게) / 'hide'
-     * labelText: 넘기면 건수 대신 그 문구를 그대로 쓴다(등각률 모드의 ▲+2.1%).
+     * labelText: 넘기면 건수 대신 그 문구를 그대로 쓴다(등락률 모드의 ▲+2.1%).
      * tone: 라벨 둘째 줄 색(up/down/flat).
      * focused 면 동 단계가 아니어도 경계와 이름을 잠깐 강조해 보여준다.
      */
@@ -457,8 +457,8 @@
             let labelText = null;
             let tone = 'flat';
             if (changeView) {
-                // 등각률 모드: 건수 대신 30일 대비 등각률을 모든 축척에서 이름 밑에 보여준다.
-                const pct = changeIndex.gu[feature.statKey] || 0;
+                // 등락률 모드: 건수 대신 30일 대비 등락률을 모든 축척에서 이름 밑에 보여준다.
+                const pct = P.changeValue(changeIndex.gu[feature.statKey]);
                 fillColor = P.changeColorScale(pct);
                 baseFill = 0.58;
                 labelMode = 'count';
@@ -490,7 +490,7 @@
             let labelText = null;
             let tone = 'flat';
             if (changeView) {
-                const pct = changeIndex.dong[feature.statKey] || 0;
+                const pct = P.changeValue(changeIndex.dong[feature.statKey]);
                 fillColor = P.changeColorScale(pct);
                 baseFill = 0.58;
                 labelMode = 'count';
@@ -521,7 +521,7 @@
         const el = $('choroLegend');
         if (!el) return;
         if (isChangeView()) {
-            // 등각률 모드: 하락 파랑 ~ 0% 회색 ~ 상승 빨강 구간 범례
+            // 등락률 모드: 하락 파랑 ~ 0% 회색 ~ 상승 빨강 구간 범례
             const items = P.changeLegend();
             el.innerHTML = `<span class="cl-title">가격변동률 · 최근 30일 vs 직전 30일</span>`
                 + items.map(item => `<span class="cl-item"><i style="background:${item.color}"></i>${escapeHtml(item.label)}</span>`).join('');
@@ -659,17 +659,20 @@
             el.dataset.mode = currentMode;
             el.dataset.view = currentView;
 
-            // 등각률 모드: 속한 단지들의 거래량 가중 평균 등각률과 색(빨강/파랑/회색)
+            // 등락률 모드: 속한 단지들의 거래량 가중 평균 등락률과 색(빨강/파랑/회색)
             let weightedPct = null;
             if (changeView) {
                 let sum = 0;
                 let weights = 0;
                 markers.forEach(marker => {
+                    // 비교 쌍이 없는('-') 단지는 평균에서 빼고, 모두 없으면 '-'로 보인다.
+                    const pct = P.changeValue(marker.__changePct);
+                    if (pct == null) return;
                     const weight = marker.__count || 1;
-                    sum += (marker.__changePct || 0) * weight;
+                    sum += pct * weight;
                     weights += weight;
                 });
-                weightedPct = weights ? sum / weights : 0;
+                weightedPct = weights ? sum / weights : null;
             }
 
             // 클러스터 말풍선은 SDK가 만든 오버레이 요소 자체를 카드로 만든다.
@@ -716,7 +719,7 @@
             }
             if (tailEl) tailEl.style.background = body;
             el.setAttribute('aria-label', changeView
-                ? `클러스터: 단지 ${markers.length}곳, 평균 등각률 ${P.formatChangePct(weightedPct)}`
+                ? `클러스터: 단지 ${markers.length}곳, 평균 등락률 ${P.formatChangePct(weightedPct)}`
                 : `클러스터: 단지 ${markers.length}곳, 거래 ${shown}건`);
         });
     }
@@ -900,7 +903,7 @@
         permitByKey = indexByKey(aggregatedPermitData);
     }
 
-    // -------------------- 등각률 색인 -------------------- //
+    // -------------------- 등락률 색인 -------------------- //
     function isChangeView() {
         return currentMode === 'trade' && currentView === 'change';
     }
@@ -922,8 +925,8 @@
     }
 
     /**
-     * 단지·구·동 등각률 색인. 기간 버튼과는 무관하게 항상 '최근 30일 vs 직전 30일'로 비교한다
-     * (7일 보기에서도 등각률이 0%로 주저앉지 않게). 금액·면적 필터만 반영한다.
+     * 단지·구·동 등락률 색인. 기간 버튼과는 무관하게 항상 '최근 30일 vs 직전 30일'로 비교한다
+     * (7일 보기에서도 등락률이 0%로 주저앉지 않게). 금액·면적 필터만 반영한다.
      */
     function refreshChangeIndex() {
         if (!allTradeData.length) {
@@ -938,13 +941,13 @@
         changeIndexKey = key;
     }
 
-    // 필터를 통과한 단지들에 등각률을 붙인다(마커·클러스터·순위 행이 같은 값을 쓴다).
+    // 필터를 통과한 단지들에 등락률을 붙인다(마커·클러스터·순위 행이 같은 값을 쓴다).
     function applyChangePcts() {
         const trade = currentMode === 'trade';
         aggregatedCurrentData.forEach(item => {
             if (!trade) { item.changePct = null; return; }
-            const pct = changeIndex.complex[P.keyOf(item.lat, item.lng)];
-            item.changePct = pct == null ? 0 : pct;
+            // 비교 쌍이 없는 단지는 null로 둔다: 표시는 '-', 가격변동률순에선 맨 뒤.
+            item.changePct = P.changeValue(changeIndex.complex[P.keyOf(item.lat, item.lng)]);
         });
     }
 
@@ -1046,7 +1049,7 @@
             }
         }
         currentMode = mode;
-        // 허가 모드로 바뀌면 금액·등각률 정렬을 쓸 수 없다: 거래량순 내림차순으로 되돌린다.
+        // 허가 모드로 바뀌면 금액·등락률 정렬을 쓸 수 없다: 거래량순 내림차순으로 되돌린다.
         if (mode === 'permit') {
             rankSort = 'volume';
             rankDir = 'desc';
@@ -1069,11 +1072,11 @@
         return true;
     }
 
-    // -------------------- 거래량 ↔ 등각률 전환 -------------------- //
+    // -------------------- 거래량 ↔ 등락률 전환 -------------------- //
     function applyViewUi() {
         const trade = currentMode === 'trade';
         const toggle = $('viewToggle');
-        if (toggle) toggle.hidden = !trade;   // 허가 모드에는 등각률이 없다
+        if (toggle) toggle.hidden = !trade;   // 허가 모드에는 등락률이 없다
         document.body.classList.toggle('has-view-toggle', trade);
         document.body.classList.toggle('view-mode-change', trade && currentView === 'change');
         document.querySelectorAll('#viewToggle .view-btn').forEach(btn => {
@@ -1085,7 +1088,7 @@
 
     function setView(view) {
         if (currentMode !== 'trade') {
-            showToast({ message: '등각률은 실거래가 모드에서만 볼 수 있습니다.' });
+            showToast({ message: '등락률은 실거래가 모드에서만 볼 수 있습니다.' });
             return;
         }
         const next = view === 'change' ? 'change' : 'count';
@@ -1510,7 +1513,7 @@
         const bar = $('rankSort');
         if (!bar) return;
         const permitMode = currentMode === 'permit';
-        // 허가 데이터에는 금액·등각률이 없다: 거래량순만 남긴다.
+        // 허가 데이터에는 금액·등락률이 없다: 거래량순만 남긴다.
         if (permitMode && rankSort !== 'volume') {
             rankSort = 'volume';
             rankDir = 'desc';
@@ -1530,7 +1533,7 @@
         });
     }
 
-    // 순위·검색 행에 쓰는 우측 값(가격 / 건수·면적 / 등각률) HTML
+    // 순위·검색 행에 쓰는 우측 값(가격 / 건수·면적 / 등락률) HTML
     function rankValueHtml(item) {
         const summary = P.pointSummary(item);
         if (currentMode === 'permit') {
@@ -1545,10 +1548,9 @@
         const price = uk != null ? P.formatUk(uk) : '—';
         const flag = useMax ? '<i class="rank-flag">최고</i>' : (useMin ? '<i class="rank-flag">최저</i>' : '');
         const sub = [summary.count + '건', summary.recentBandLabel].filter(Boolean).join(' · ');
-        const changeText = item.changePct == null ? '' : P.formatChangePct(item.changePct);
-        const changeHtml = changeText
-            ? `<span class="rank-change ${P.changeDirection(item.changePct)}">${escapeHtml(changeText)}</span>`
-            : '';
+        // 등락률이 없으면(비교 불가) '0%' 대신 '-'를 보인다.
+        const changeText = P.formatChangePct(item.changePct);
+        const changeHtml = `<span class="rank-change ${P.changeDirection(item.changePct)}">${escapeHtml(changeText)}</span>`;
         return `<span class="rank-price">${flag}${escapeHtml(price)}</span>`
             + `<span class="rank-sub">${escapeHtml(sub)}</span>`
             + changeHtml;
@@ -1575,34 +1577,39 @@
         return li;
     }
 
-    // 구(시군구) 순위 행
-    function buildDistrictRankRow(name, count, index) {
+    // 구(시군구) 순위 행: 고른 정렬 기준의 값을 우측에 보인다.
+    //  · 거래량순: N건 + 등락률 / 가격순: 84㎡ 환산가 '32.4억' + '84건 · 평당 12,762만'
+    //  · 가격변동률순: ▲+2.1%·▼-1.4%·-
+    function buildDistrictRankRow(row, index) {
         const li = document.createElement('li');
         li.className = 'rank-item';
         li.addEventListener('click', () => {
-            selectedDistrict = name;
+            selectedDistrict = row.name;
             resetRankingPaging();
             renderRankingContent();
         });
-        const pct = currentMode === 'trade' ? changeIndex.gu[name] : null;
-        const changeHtml = pct == null
-            ? ''
-            : `<span class="rank-change ${P.changeDirection(pct)}">${escapeHtml(P.formatChangePct(pct))}</span>`;
+        const countHtml = `<span class="rank-count">${row.count}건</span>`;
+        // 허가 모드에는 등락률이 없다: 배지를 붙이지 않는다.
+        const changePct = currentMode === 'trade' ? P.changeValue(row.changePct) : null;
+        const changeHtml = `<span class="rank-change ${P.changeDirection(changePct)}">${escapeHtml(P.formatChangePct(changePct))}</span>`;
+        let valueHtml;
+        if (rankSort === 'price' && currentMode === 'trade') {
+            // 주 표시는 국민평형(84㎡) 환산가, 보조줄에 건수와 평당가를 같이 보여준다.
+            const priceSub = row.price84Uk == null
+                ? `${row.count}건`
+                : `${row.count}건 · ${escapeHtml(P.formatPyeongPrice(row.pyeongPrice))}`;
+            valueHtml = `<span class="rank-value"><span class="rank-price">${escapeHtml(P.format84Price(row.price84Uk))}</span>`
+                + `<span class="rank-sub">${priceSub}</span></span>`;
+        } else if (rankSort === 'change' && currentMode === 'trade') {
+            valueHtml = `<span class="rank-value">${changeHtml}<span class="rank-sub">${row.count}건</span></span>`;
+        } else {
+            valueHtml = countHtml + (currentMode === 'trade' ? changeHtml : '');
+        }
         li.innerHTML = `
             <span class="rank-num ${index < 3 ? 'top3' : ''}">${index + 1}</span>
-            <div class="rank-info"><span class="rank-name" style="font-size:16px;">${escapeHtml(name)}</span></div>
-            <span class="rank-count">${count}건</span>${changeHtml}`;
+            <div class="rank-info"><span class="rank-name" style="font-size:16px;">${escapeHtml(row.name)}</span></div>
+            ${valueHtml}`;
         return li;
-    }
-
-    function districtStats(sidoPrefix) {
-        const stats = {};
-        aggregatedCurrentData.forEach(item => {
-            if (!item.sggCd || !String(item.sggCd).startsWith(sidoPrefix)) return;
-            const key = LAWD_TO_SIGUNGU[item.sggCd] || '기타';
-            stats[key] = (stats[key] || 0) + item.count;
-        });
-        return stats;
     }
 
     // 현재 탭·정렬 기준의 행 전체(50개씩 잘라 그린다)
@@ -1617,10 +1624,15 @@
                 && (LAWD_TO_SIGUNGU[item.sggCd] || '기타') === selectedDistrict), rankSort, rankDir);
             return districtData.map((item, i) => buildPointRankRow(item, i, { top3: false }));
         }
-        const stats = districtStats(sidoPrefix);
-        return Object.keys(stats)
-            .sort((a, b) => stats[b] - stats[a])
-            .map((name, idx) => buildDistrictRankRow(name, stats[name], idx));
+        // 구/시군구 목록 화면에서도 세 가지 정렬(거래량순·가격순·가격변동률순)과 ▼/▲가 작동한다.
+        const districtPoints = aggregatedCurrentData.filter(item =>
+            item.sggCd && String(item.sggCd).startsWith(sidoPrefix));
+        const rows = P.districtRows(
+            districtPoints,
+            item => LAWD_TO_SIGUNGU[item.sggCd] || '기타',
+            currentMode === 'trade' ? changeIndex.gu : null);
+        return P.sortDistricts(rows, rankSort, rankDir)
+            .map((row, idx) => buildDistrictRankRow(row, idx));
     }
 
     // 아직 그리지 않은 다음 50개를 목록 끝에 붙인다(스크롤 위치 유지).
@@ -2484,7 +2496,7 @@
             areaMin = typeof saved.areaMin === 'number' ? saved.areaMin : null;
             areaMax = typeof saved.areaMax === 'number' ? saved.areaMax : null;
             clusterAreasOn = saved.clusterAreasOn !== false;   // 기본 ON
-            // 거래량/등각률 보기·순위 정렬도 마지막 상태를 이어 쓴다.
+            // 거래량/등락률 보기·순위 정렬도 마지막 상태를 이어 쓴다.
             currentView = saved.view === 'change' ? 'change' : 'count';
             if (['volume', 'price', 'change'].includes(String(saved.rankSort))) rankSort = String(saved.rankSort);
             rankDir = saved.rankDir === 'asc' ? 'asc' : 'desc';

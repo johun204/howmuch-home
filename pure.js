@@ -348,17 +348,16 @@
         }
         const summary = summarizeTrades(point.history);
         const band = summary.latest ? areaBand(summary.latest.area) : null;
-        // 등락률 모드: 핀 위에 ▲+2.1% / ▼-1.4% / 0%, 아래 배지에 '단지명 (▲+2.1%)'.
+        // 등락률 모드: 핀 위 박스에만 ▲+2.1% / ▼-1.4% / - 를, 아래 배지는 거래량 모드와 같은 '단지명 (N건)'.
         if (view === 'change') {
-            const pct = point && point.changePct != null && isFinite(Number(point.changePct))
-                ? Number(point.changePct) : 0;
+            const pct = changeValue(point && point.changePct);
             const text = formatChangePct(pct);
             return {
                 kind: 'change',
                 tone: changeDirection(pct),
                 top: text,
                 main: summary.latest ? formatUk(summary.latest.uk) : `${point.count}건`,
-                name: `${shorten(name, 10)} (${text})`,
+                name: `${shorten(name, 10)} (${point.count}건)`,
             };
         }
         return {
@@ -390,7 +389,7 @@
     /**
      * 순위 정렬: volume(거래량순) / price(가격순) / change(가격변동률순) / recent(최근 거래 순).
      * dir은 'desc'(기본, 내림차순) 또는 'asc'(오름차순).
-     * 값이 없는 항목(null)은 어느 방향에서든 뒤로 보낸다.
+     * 값이 없는 항목(null)은 어느 방향에서든 뒤로 보낸다(가격변동률 '-' 항목은 항상 맨 아래).
      * 허가 데이터에는 금액·등락률이 없어 price/change는 건수 순으로 떨어진다.
      */
     function sortPoints(points, key, dir) {
@@ -402,8 +401,7 @@
             const summary = summaries.get(point);
             return summary.maxUk == null ? null : summary.maxUk;
         };
-        const changeOf = point => (point && point.changePct != null && isFinite(Number(point.changePct))
-            ? Number(point.changePct) : 0);
+        const changeOf = point => changeValue(point && point.changePct);
         const dateOf = point => summaries.get(point).recentDate || '';
         const byNumber = (a, b) => {
             if (a == null && b == null) return 0;
@@ -431,6 +429,105 @@
         return list;
     }
 
+    // -------------------- 구/시군구 목록 순위 -------------------- //
+    /**
+     * 구/시군구의 대표 평당가(만원): 기간 내 유효 거래의 평당가(거래가/전용면적*3.305785) 중앙값.
+     * points는 이미 기간·금액·면적 필터를 통과한 단지들이다. 금액·면적이 없는 거래(허가 등)는 빼고,
+     * 거래가 없으면 null(표시 '-'). 평균과 달리 거래 한두 건의 극단치(급매·프리미엄)에 흔들리지 않는다.
+     */
+    function medianPyeongPrice(points) {
+        const values = [];
+        (points || []).forEach(point => {
+            (point && point.history || []).forEach(record => {
+                const uk = recordPriceUk(record);
+                const area = recordArea(record);
+                if (uk == null || area == null) return;
+                values.push((uk * 10000) / (area / PYEONG_M2));
+            });
+        });
+        if (!values.length) return null;
+        values.sort((a, b) => a - b);
+        const mid = Math.floor(values.length / 2);
+        const median = values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+        return Math.round(median);
+    }
+
+    /** 84㎡(국민평형) 환산가(억): 중앙 평당가 × (84 / 3.305785) → 만원 → 억 */
+    function priceFor84Uk(pyeongPrice) {
+        const num = Number(pyeongPrice);
+        if (pyeongPrice == null || !isFinite(num) || num <= 0) return null;
+        return Math.round((num * (84 / PYEONG_M2)) / 10000 * 100) / 100;
+    }
+
+    /** 평당가 표기: '평당 6,116만' (값이 없으면 '-') */
+    function formatPyeongPrice(value) {
+        const num = Number(value);
+        if (value == null || !isFinite(num) || num <= 0) return '-';
+        return `평당 ${formatManwon(num)}`;
+    }
+
+    /** 84㎡ 환산가 표기: '32.4억' (값이 없으면 '-') */
+    function format84Price(uk) {
+        const num = Number(uk);
+        if (uk == null || !isFinite(num) || num <= 0) return '-';
+        return `${(Math.round(num * 10) / 10).toFixed(1)}억`;
+    }
+
+    /**
+     * 구/시군구 목록 한 줄: 거래 건수 · 중앙 평당가 · 84㎡ 환산가 · 등락률.
+     * points는 지금 화면의 단지 목록(기간·금액·면적 필터 적용본),
+     * nameOf는 단지 → 구 이름, changeByGu는 등락률 색인(구별)을 넘긴다.
+     */
+    function districtRows(points, nameOf, changeByGu) {
+        const buckets = {};
+        (points || []).forEach(point => {
+            const name = typeof nameOf === 'function' ? nameOf(point) : null;
+            if (!name) return;
+            const bucket = buckets[name] || (buckets[name] = { name, count: 0, points: [] });
+            bucket.count += Number(point && point.count) || 0;
+            bucket.points.push(point);
+        });
+        return Object.keys(buckets).map(name => {
+            const bucket = buckets[name];
+            const pyeongPrice = medianPyeongPrice(bucket.points);
+            return {
+                name,
+                count: bucket.count,
+                pyeongPrice,
+                price84Uk: priceFor84Uk(pyeongPrice),
+                changePct: changeValue(changeByGu ? changeByGu[name] : null),
+            };
+        });
+    }
+
+    /**
+     * 구/시군구 목록 정렬: volume(거래량) / price(중앙 평당가 = 84㎡ 환산가) / change(등락률).
+     * 값이 없는 항목(null: 거래 없는 구의 평당가, 비교 불가 구의 '-')은
+     * 내림·오름차순 모두 맨 뒤로 보낸다. 동률은 거래량 많은 순 → 이름 순.
+     */
+    function sortDistricts(rows, key, dir) {
+        const list = (rows || []).slice();
+        const descending = dir !== 'asc';
+        const valueOf = row => {
+            if (!row) return null;
+            if (key === 'price') return row.pyeongPrice == null ? null : Number(row.pyeongPrice);
+            if (key === 'change') return changeValue(row.changePct);
+            return Number(row.count) || 0;
+        };
+        const byNumber = (a, b) => {
+            if (a == null && b == null) return 0;
+            if (a == null) return 1;
+            if (b == null) return -1;
+            return descending ? b - a : a - b;
+        };
+        list.sort((a, b) => {
+            const diff = byNumber(valueOf(a), valueOf(b));
+            if (diff) return diff;
+            return (Number(b.count) || 0) - (Number(a.count) || 0)
+                || String(a.name || '').localeCompare(String(b.name || ''));
+        });
+        return list;
+    }
     // 허가 데이터의 구별 공통 조회기간(permitSafeDays)이 0/null이면 클램프하지 않는다.
     // 예전에는 Math.min(period, 0) = 0이 되어 지도가 하루치로 붕괴했다.
     function effectivePermitPeriod(period, safeDays) {
@@ -1011,6 +1108,7 @@
     /**
      * 지도 전체의 등락률 색인: 단지(좌표키)·구·동별 등락률.
      * 단지 값은 캡 없이, 구/동 값은 ±25% 캡을 적용한 가중평균이다.
+     * 비교 촍이 없는 단지는 null로 남긴다(표시는 '-', 가격변동률순 정렬은 맨 뒤).
      * nameByCode: 법정동코드 → 구 이름(없으면 '기타').
      */
     function computeChangeIndex(aggregated, referenceDate, nameByCode) {
@@ -1020,7 +1118,7 @@
         (aggregated || []).forEach(point => {
             if (!point || !point.lat || !point.lng) return;
             const pairs = changePairsForHistory(point.history, referenceDate);
-            complex[keyOf(point.lat, point.lng)] = weightedChangePct(pairs, null);
+            complex[keyOf(point.lat, point.lng)] = pairs.length ? weightedChangePct(pairs, null) : null;
             if (!pairs.length) return;
             const guName = nameByCode ? nameByCode[point.sggCd] : null;
             if (guName) (guBuckets[guName] = guBuckets[guName] || []).push(...pairs);
@@ -1042,18 +1140,25 @@
         return { complex, gu: toPct(guBuckets), dong: toPct(dongBuckets) };
     }
 
-    // 등락률 표기: ▲+2.1% / ▼-1.4% / 0% (반올림해 0.0이면 보합)
-    function formatChangePct(pct) {
+    /** 등락률 정렬·표시용 값: 비교 촍이 없거나 미산출(null·빈값·NaN)이면 null. */
+    function changeValue(pct) {
+        if (pct == null || pct === '') return null;
         const value = Number(pct);
-        if (!isFinite(value)) return '0%';
+        return isFinite(value) ? value : null;
+    }
+
+    // 등락률 표기: ▲+2.1% / ▼-1.4% / - (비교 불가이거나 반올림해 0.0이면 하이픈)
+    function formatChangePct(pct) {
+        const value = changeValue(pct);
+        if (value == null) return '-';
         const rounded = Math.round(value * 10) / 10;
-        if (Math.abs(rounded) < 0.05) return '0%';
+        if (Math.abs(rounded) < 0.05) return '-';
         return rounded > 0 ? `▲+${rounded.toFixed(1)}%` : `▼-${Math.abs(rounded).toFixed(1)}%`;
     }
 
     function changeDirection(pct) {
-        const value = Number(pct);
-        if (!isFinite(value)) return 'flat';
+        const value = changeValue(pct);
+        if (value == null) return 'flat';
         const rounded = Math.round(value * 10) / 10;
         if (Math.abs(rounded) < 0.05) return 'flat';
         return rounded > 0 ? 'up' : 'down';
@@ -1147,12 +1252,13 @@
         areaFilterActive, filterByArea, areaRangeLabel, formatAreaNumber,
         AREA_CLUSTER_TOLERANCE, clusterAreaGroups, areaGroupOf, areaGroupByCenter, filterHistoryByAreaGroup,
         shorten, pinContent, pointSummary, sortPoints,
+        medianPyeongPrice, priceFor84Uk, formatPyeongPrice, format84Price, districtRows, sortDistricts,
         CHOSUNG_LIST, toChosung, isChosungOnly, keywordScore, searchScore, searchItems,
         buildDisplayName, aggregateData, computeStatsBy, sigunguStats, dongStats,
         computeBreaks, computeHeatBreaks, choroColorScale, choroLegend, HEAT_RAMP, HEAT_ZERO_COLOR,
         CHANGE_WINDOW_DAYS, REGION_CHANGE_CAP, dayNumber, changeWindows, changePairsForHistory,
         weightedChangePct, calcComplexChangePct, calcRegionChangePct, computeChangeIndex,
-        formatChangePct, changeDirection, CHANGE_RAMP, changeColorScale, changeLegend,
+        formatChangePct, changeValue, changeDirection, CHANGE_RAMP, changeColorScale, changeLegend,
         CHANGE_PIN_COLOR, changePinColor,
         pinTier, clusterTier, buildLastUpdatedStatus,
         TYPE_ORDER, typeOrder, placeKeywordScore, placeScore, searchPlaces, searchEverything,

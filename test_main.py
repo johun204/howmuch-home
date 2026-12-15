@@ -1236,10 +1236,10 @@ def test_frontend_ranking_has_sort_and_prices():
     assert 'P.sortPoints(' in APP_JS
     assert 'rankValueHtml(' in APP_JS
     assert 'rank-price' in APP_JS and '.rank-price' in STYLE_CSS
-    # 랭킹 행 등각률(▲+3.2% 빨강 / ▼-1.8% 파랑 / 0% 회색)
+    # 랭킹 행 등락률(▲+3.2% 빨강 / ▼-1.8% 파랑 / 0% 회색)
     assert 'rank-change' in APP_JS and '.rank-change.up' in STYLE_CSS
     assert '.rank-change.down' in STYLE_CSS and '.rank-change.flat' in STYLE_CSS
-    # 허가 모드에는 금액·등각률이 없어 가격순·가격변동률순을 숨긴다
+    # 허가 모드에는 금액·등락률이 없어 가격순·가격변동률순을 숨긴다
     assert 'permit-mode' in APP_JS
     assert '.ranking-sort.permit-mode' in STYLE_CSS
     assert '.ranking-sort.permit-mode .rank-sort-btn[data-sort="change"]' in STYLE_CSS
@@ -1257,7 +1257,7 @@ def test_frontend_brand_icons_and_theme():
     assert 'href="./images/icon-180.png"' in INDEX_HTML
     assert 'content="#0f172a"' in INDEX_HTML
     assert 'images/icon-32.png' in SW_JS
-    assert 'howmuch-home-v12' in SW_JS
+    assert 'howmuch-home-v13' in SW_JS
     assert (Path(__file__).parent / 'generate_icons.py').exists()
     assert (Path(__file__).parent / 'images' / 'logo-source.png').exists()
 
@@ -1387,7 +1387,7 @@ def test_frontend_zero_count_dong_keeps_name_label():
 
 
 def test_frontend_trade_view_toggle_volume_and_change_rate():
-    # 실거래가 모드 상단 필터 영역의 '거래량 | 등각률' 전환
+    # 실거래가 모드 상단 필터 영역의 '거래량 | 등락률' 전환
     assert 'id="viewToggle"' in INDEX_HTML
     for snippet in ('data-view="count"', 'data-view="change"'):
         assert snippet in INDEX_HTML
@@ -1395,9 +1395,9 @@ def test_frontend_trade_view_toggle_volume_and_change_rate():
     assert '.view-btn.active' in STYLE_CSS
     assert 'function setView(' in APP_JS
     assert 'function applyViewUi(' in APP_JS
-    # 허가 모드에서는 등각률 버튼을 숨기고(비활성) 거래량만 남긴다
+    # 허가 모드에서는 등락률 버튼을 숨기고(비활성) 거래량만 남긴다
     assert 'toggle.hidden = !trade' in APP_JS
-    # 등각률 산식(롤링 30일 동일 평형대 매칭 + 가중평균 + ±25% 이상치 캡)
+    # 등락률 산식(롤링 30일 동일 평형대 매칭 + 가중평균 + ±25% 이상치 캡)
     for name in ('function changeWindows(', 'function changePairsForHistory(',
                  'function calcComplexChangePct(', 'function calcRegionChangePct(',
                  'function computeChangeIndex(', 'function changeLegend(',
@@ -1408,10 +1408,57 @@ def test_frontend_trade_view_toggle_volume_and_change_rate():
     assert 'P.formatChangePct(' in APP_JS
     # 코로플레스 라벨에 지역명 아래 ▲+2.1% / ▼-1.4% / 0%
     assert 'dataset.tone' in APP_JS and '.area-label[data-tone="up"]' in STYLE_CSS
-    # 등각률 마커/클러스터 색과 범례
+    # 등락률 마커/클러스터 색과 범례
     assert 'CHANGE_PIN_THEME' in APP_JS
     assert 'P.changePinColor(' in APP_JS
     assert '가격변동률 · 최근 30일 vs 직전 30일' in APP_JS
+
+
+def test_frontend_change_rate_copy_dash_and_marker_label():
+    # 오타 '등각률'은 어디에도 남지 않는다(표기는 '등락률').
+    for text in (APP_JS, INDEX_HTML, STYLE_CSS, PURE_JS):
+        assert '등각률' not in text
+    assert '>등락률<' in INDEX_HTML
+    # 변동률 0%·비교 불가는 '0%' 대신 하이픈 '-'로 보인다.
+    fmt = _js_block('function formatChangePct(', 'function changeDirection(', source=PURE_JS)
+    assert "return '-'" in fmt
+    assert "'0%'" not in fmt
+    # 등락률이 없으면(null) 정렬용 값도 null로 남겨 가격변동률순 맨 뒤로 보낸다.
+    assert 'function changeValue(' in PURE_JS
+    assert 'const changeOf = point => changeValue(' in PURE_JS
+    # 등락률 모드에서도 마커 아래 흰 배지는 '단지명 (N건)' 그대로다.
+    pin = _js_block('function pinContent(', 'function pointSummary(', source=PURE_JS)
+    assert '(${point.count}건)' in pin
+    assert "name: `${shorten(name, 10)} (${point.count}건)`" in pin
+    # 구/동 라벨·클러스터·랭킹 배지도 같은 포맷터를 쓴다.
+    assert 'P.formatChangePct(weightedPct)' in APP_JS
+    assert 'P.changeValue(changeIndex.gu[feature.statKey])' in APP_JS
+
+
+def test_frontend_district_ranking_supports_three_sorts():
+    # 구/시군구 목록 화면에서도 거래량순·가격순·가격변동률순 + ▼/▲가 작동한다.
+    rows_fn = _js_block('function buildRankingRows(', '// 아직 그리지 않은 다음 50개')
+    assert 'P.districtRows(' in rows_fn
+    assert 'P.sortDistricts(rows, rankSort, rankDir)' in rows_fn
+    assert 'function districtRows(' in PURE_JS and 'function sortDistricts(' in PURE_JS
+    # 구별 가격순 = 유효 거래 평당가의 중앙값 → 84㎡ 환산가(억)와 평당가를 함께 보인다
+    median = _js_block('function medianPyeongPrice(', 'function priceFor84Uk(', source=PURE_JS)
+    assert 'values.sort((a, b) => a - b)' in median
+    assert 'values.length % 2' in median, '홀수/짝수 건 중앙값 처리'
+    assert 'area / PYEONG_M2' in median
+    assert 'function priceFor84Uk(' in PURE_JS and '84 / PYEONG_M2' in PURE_JS
+    assert 'function format84Price(' in PURE_JS
+    assert 'function formatPyeongPrice(' in PURE_JS
+    assert '`평당 ${formatManwon(num)}`' in PURE_JS
+    row = _js_block('function buildDistrictRankRow(', '// 현재 탭·정렬 기준의 행 전체')
+    assert 'P.format84Price(row.price84Uk)' in row
+    assert 'P.formatPyeongPrice(row.pyeongPrice)' in row
+    assert "rankSort === 'change'" in row
+    assert 'P.formatChangePct(changePct)' in row
+    # 구별 등락률은 이미 만든 changeIndex(구)를 그대로 쓴다.
+    assert 'currentMode === \'trade\' ? changeIndex.gu : null' in rows_fn
+    # 허가 모드에는 금액·등락률이 없어 정렬 버튼을 숨긴다(기존 규칙 유지).
+    assert '.ranking-sort.permit-mode .rank-sort-btn[data-sort="price"]' in STYLE_CSS
 
 
 def test_frontend_search_covers_gu_dong_and_complex_with_badges():
