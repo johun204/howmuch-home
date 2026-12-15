@@ -935,9 +935,31 @@ def test_frontend_cluster_counts_recompute_after_filter_change():
 
 def test_frontend_markers_created_only_at_marker_level():
     body = _js_block('function syncMarkersInView(', '// -------------------- 레벨별 레이어')
-    assert 'if (!map || map.getLevel() > MARKER_MAX_LEVEL) return;' in body
+    assert 'if (!map || map.getLevel() > markerMaxLevel()) return;' in body
     assert 'padViewBounds()' in body
     assert 'clusterer.addMarkers(' in body
+
+
+def test_frontend_marker_threshold_branches_on_viewport_width():
+    # 코로플레스 → 마커 전환 시점은 화면 폭에 따라 다르다(모바일 5 / 태블릿·PC 4).
+    fn = _js_block('function getMarkerMaxLevel(', '// -------------------- 수집 상태 배지', source=PURE_JS)
+    assert 'MARKER_BREAKPOINT_PX = 768' in PURE_JS
+    assert 'MARKER_MAX_LEVEL_MOBILE = 5' in PURE_JS
+    assert 'MARKER_MAX_LEVEL_WIDE = 4' in PURE_JS
+    assert 'return width <= MARKER_BREAKPOINT_PX ? MARKER_MAX_LEVEL_MOBILE : MARKER_MAX_LEVEL_WIDE;' in fn
+    assert 'getMarkerMaxLevel,' in PURE_JS
+    # 앱은 모든 레벨 판정을 이 함수 한 곳으로 모은다: innerWidth를 직접 읽는 곳도 여기뿐이다.
+    app_fn = _js_block('function markerMaxLevel()', '// -------------------- 상태')
+    assert 'P.getMarkerMaxLevel(window.innerWidth)' in app_fn
+    assert re.search(r'const MARKER_MAX_LEVEL = \d+', APP_JS) is None, '고정 임계 상수는 없어야 한다'
+    assert APP_JS.count('window.innerWidth') == 2   # markerMaxLevel() + resize 감시
+    for gate in ('markerTier = level <= markerMaxLevel()',
+                 'map.getLevel() > markerMaxLevel()) return;',
+                 'map.setLevel(markerMaxLevel()'):
+        assert gate in APP_JS, gate
+    # 폰 회전·창 크기 변경으로 임계가 바뀌면 다시 칠한다.
+    assert 'bindMarkerBreakpointResize()' in APP_JS
+    assert '=== appliedMarkerMaxLevel' in APP_JS
 
 
 def test_frontend_detail_card_is_fixed_and_closable():
@@ -966,7 +988,7 @@ def test_frontend_permit_data_is_loaded_lazily():
 
 def test_frontend_gps_zoom_reaches_marker_level_and_reports_errors():
     body = _js_block('function moveToCurrentLocation(', 'let gpsCircle')
-    assert 'setLevel(MARKER_MAX_LEVEL' in body
+    assert 'setLevel(markerMaxLevel()' in body
     assert '위치 권한' in body
 
 
@@ -1290,7 +1312,7 @@ def test_frontend_brand_icons_and_theme():
     assert 'href="./images/icon-180.png"' in INDEX_HTML
     assert 'content="#0f172a"' in INDEX_HTML
     assert 'images/icon-32.png' in SW_JS
-    assert 'howmuch-home-v15' in SW_JS
+    assert 'howmuch-home-v16' in SW_JS
     assert (Path(__file__).parent / 'generate_icons.py').exists()
     assert (Path(__file__).parent / 'images' / 'logo-source.png').exists()
 
@@ -1533,7 +1555,7 @@ def test_frontend_search_covers_gu_dong_and_complex_with_badges():
         assert badge in STYLE_CSS
     # 구/동 선택 시 이동
     move = _js_block('function moveToArea(', 'function newestDateForKey(')
-    assert 'map.setLevel(MARKER_MAX_LEVEL' in move
+    assert 'map.setLevel(markerMaxLevel()' in move
     assert 'if (map.getLevel() > DONG_MAX_LEVEL) {' in move
     assert 'map.setLevel(DONG_MAX_LEVEL, { animate: { duration: 220 } });' in move
     assert 'focusFeature(' in move

@@ -838,6 +838,26 @@ test('changeLegend는 -5%~+5% 그라데이션 바 하나와 보합(0%) 칩만 �
 });
 
 
+test('getMarkerMaxLevel은 모바일(≤768px) 5 / 태블릿·PC(>768px) 4로 마커 전환 임계를 나눈다', () => {
+    // 768px 이하는 모바일: 동 코로플레스의 마지막 단계(레벨 5)에서도 핀·클러스터
+    for (const width of [390, 431, 767, 768]) {
+        assert.strictEqual(P.getMarkerMaxLevel(width), 5, `${width}px는 모바일 기준`);
+    }
+    // 768px을 넘으면 태블릿·PC: 레벨 5~6은 동 코로플레스 그대로
+    for (const width of [769, 1024, 1280, 1920]) {
+        assert.strictEqual(P.getMarkerMaxLevel(width), 4, `${width}px는 넓은 화면 기준`);
+    }
+    // 폭을 모르면(0·NaN) 기존 동작인 4
+    assert.strictEqual(P.getMarkerMaxLevel(0), 4);
+    assert.strictEqual(P.getMarkerMaxLevel(undefined), 4);
+    assert.strictEqual(P.getMarkerMaxLevel(NaN), 4);
+    // 경계값·기준 레벨 상수도 함께 내보낸다(앱이 같은 값을 쓴다).
+    assert.strictEqual(P.MARKER_BREAKPOINT_PX, 768);
+    assert.strictEqual(P.MARKER_MAX_LEVEL_MOBILE, 5);
+    assert.strictEqual(P.MARKER_MAX_LEVEL_WIDE, 4);
+});
+
+
 test('pinContent는 등락률 모드에서 핀 위에 ▲+2.1%와 최근가를 넣는다', () => {
     const point = {
         aptNm: '래미안', place_name: '래미안아파트', count: 4, changePct: 2.1,

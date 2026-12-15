@@ -3,7 +3,9 @@
  *
  * 지도 엔진: 카카오맵 JS SDK 단일 사용
  *   - 카카오 레벨은 숫자가 작을수록 확대(1~14).
- *   - 레벨 8 이상: 시군구 코로플레스 / 7 이하: 서울은 동 코로플레스 / 4 이하: 개별 핀 + 클러스터
+ *   - 레벨 8 이상: 시군구 코로플레스 / 7 이하: 서울은 동 코로플레스
+ *   - 마커 전환은 화면 폭에 따라 다르다(P.getMarkerMaxLevel): 모바일(≤768px) 레벨 5 이하,
+ *     태블릿·PC(>768px) 레벨 4 이하에서 개별 핀 + 클러스터.
  * 계산은 pure.js(순수 함수)에 있고, 여기서는 지도·DOM·상태만 다룬다.
  */
 (function () {
@@ -14,7 +16,11 @@
     // -------------------- 상수 -------------------- //
     const INITIAL_CENTER = { lat: 37.5665, lng: 126.9780 };
     const INITIAL_LEVEL = 8;
-    const MARKER_MAX_LEVEL = 4;        // 이 레벨 이하에서 개별 핀/클러스터
+    // 마커 전환 임계 레벨은 화면 폭마다 다르다(모바일 5 / 태블릿·PC 4).
+    // 판정은 반드시 이 함수를 거친다: 폰 회전·창 크기 변경에도 그때그때 맞는 값이 나온다.
+    function markerMaxLevel() {
+        return P.getMarkerMaxLevel(window.innerWidth);
+    }
     // 서울은 레벨 7까지 구 코로플레스(+구 이름·건수)를 유지하고, 한 단계 더 확대한 레벨 6 이하에서 동 경계로 넘어간다.
     const DONG_MAX_LEVEL = 6;
     // 라벨 임계치: 마커가 나오지 않는 코로플레스 축척 전체에서 이름+건수를 함께 보여준다.
@@ -422,15 +428,16 @@
     // 개별 핀 화면으로 넘어갈 때 색이 갑자기 사라지지 않게 한다.
     function choroFadeFactor(level) {
         if (level >= DONG_MAX_LEVEL) return 1;
-        if (level <= MARKER_MAX_LEVEL) return 0;
-        return (level - MARKER_MAX_LEVEL) / (DONG_MAX_LEVEL - MARKER_MAX_LEVEL);
+        const maxLevel = markerMaxLevel();
+        if (level <= maxLevel) return 0;
+        return (level - maxLevel) / (DONG_MAX_LEVEL - maxLevel);
     }
 
     function updateChoropleth() {
         if (!geoLoaded) return;
         const level = map.getLevel();
         const dongTier = level <= DONG_MAX_LEVEL;
-        const markerTier = level <= MARKER_MAX_LEVEL;
+        const markerTier = level <= markerMaxLevel();
         const isPermit = currentMode === 'permit';
         const changeView = isChangeView();
         const fade = choroFadeFactor(level);
@@ -792,7 +799,7 @@
      * 미리 만들지 않기 위한 장치다.
      */
     function syncMarkersInView() {
-        if (!map || map.getLevel() > MARKER_MAX_LEVEL) return;
+        if (!map || map.getLevel() > markerMaxLevel()) return;
         ensureClusterer();
         const view = padViewBounds();
         const wanted = new Set();
@@ -820,7 +827,9 @@
     function updateLayers() {
         if (!map) return;
         const level = map.getLevel();
-        const markerTier = level <= MARKER_MAX_LEVEL;
+        const maxMarkerLevel = markerMaxLevel();
+        appliedMarkerMaxLevel = maxMarkerLevel;   // 폭 변경 감지 기준값(지금 적용된 임계)
+        const markerTier = level <= maxMarkerLevel;
         const container = $('map');
         container.dataset.level = String(level);
         container.classList.toggle('map-hide-dong-name', level > DONG_NAME_MAX_LEVEL);
@@ -833,6 +842,22 @@
         updateChoropleth();
         setClustererVisible(markerTier);
         if (markerTier) syncMarkersInView();
+    }
+
+    // 화면 폭이 바뀌면(폰 회전·PC 창 크기 조절) 마커 전환 임계가 5↔4로 달라진다.
+    // 카카오맵은 폭이 바뀌어도 idle을 보내지 않으므로, 임계가 실제로 달라졌을 때만 레이어를 다시 칠한다.
+    let appliedMarkerMaxLevel = null;
+    let breakpointTimer = null;
+    function bindMarkerBreakpointResize() {
+        window.addEventListener('resize', () => {
+            if (breakpointTimer) clearTimeout(breakpointTimer);
+            breakpointTimer = setTimeout(() => {
+                breakpointTimer = null;
+                if (!map) return;
+                if (P.getMarkerMaxLevel(window.innerWidth) === appliedMarkerMaxLevel) return;
+                updateLayers();
+            }, 150);
+        });
     }
 
     // -------------------- 데이터 -------------------- //
@@ -1353,7 +1378,7 @@
         } else {
             const point = new kakao.maps.LatLng(feature.centroid[0], feature.centroid[1]);
             // 검색 이동도 같은 느낌: 클릭 지점 앵커로 220ms 줌인 후 중심으로 정렬
-            map.setLevel(MARKER_MAX_LEVEL, { anchor: point, animate: { duration: 220 } });
+            map.setLevel(markerMaxLevel(), { anchor: point, animate: { duration: 220 } });
             map.panTo(point, { animate: true });
         }
         updateLayers();
@@ -1389,7 +1414,7 @@
         const target = latlng(item);
         focusFeature(null);   // 구/동을 강조해 둔 상태면 함께 끝낸다
         closeSearchUI();
-        map.setLevel(MARKER_MAX_LEVEL, { anchor: target });
+        map.setLevel(markerMaxLevel(), { anchor: target });
         map.panTo(target);
 
         if (markerPointsByKey[key]) {
@@ -1571,7 +1596,7 @@
         li.addEventListener('click', () => {
             // 랭킹 패널은 닫지 않는다: 상세 카드를 닫으면 보던 순위·스크롤로 그대로 돌아온다.
             const key = P.keyOf(item.lat, item.lng);
-            map.setLevel(MARKER_MAX_LEVEL);
+            map.setLevel(markerMaxLevel());
             map.panTo(latlng(item));
             openDetail(key, { fromRanking: true });
         });
@@ -2315,7 +2340,7 @@
         navigator.geolocation.getCurrentPosition(position => {
             const point = new kakao.maps.LatLng(position.coords.latitude, position.coords.longitude);
             drawGps(position.coords.accuracy, point);
-            map.setLevel(MARKER_MAX_LEVEL, { anchor: point });   // 핀이 보이는 레벨
+            map.setLevel(markerMaxLevel(), { anchor: point });   // 핀이 보이는 레벨(모바일 5 / PC 4)
             map.panTo(point);
         }, () => {
             showToast({ message: '현재 위치를 가져오지 못했습니다. 위치 권한을 허용했는지 확인해 주세요.' });
@@ -2467,6 +2492,9 @@
         kakao.maps.event.addListener(map, 'click', closeMapPopovers);
         kakao.maps.event.addListener(map, 'idle', () => updateLayers());
         kakao.maps.event.addListener(map, 'zoom_changed', updateZoomButtons);
+
+        // 폰 회전·창 크기 변경으로 마커 전환 임계(모바일 5 / PC 4)가 달라지면 그 레벨을 다시 칠한다.
+        bindMarkerBreakpointResize();
 
         window.addEventListener('beforeunload', saveState);
     }

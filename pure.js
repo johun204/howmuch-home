@@ -1291,6 +1291,23 @@
         return CHANGE_PIN_COLOR[changeDirection(pct)] || CHANGE_PIN_COLOR.flat;
     }
 
+    // -------------------- 지도 레벨 정책 -------------------- //
+    // 코로플레스(구/동)와 개별 핀·클러스터를 가르는 마커 전환 임계 레벨.
+    // 카카오 레벨은 숫자가 작을수록 확대이고, 이 레벨 '이하'에서 핀·클러스터를 그린다.
+    //  · 모바일(폭 768px 이하): 5 — 좁은 화면에서는 동 코로플레스의 이름·건수가 겹쳐 읽히지 않으므로
+    //    한 단계 먼저 핀으로 넘어간다. 레벨 6은 그대로 동 코로플레스, 7 이상은 시군구 코로플레스.
+    //  · 태블릿·PC(폭 768px 초과): 4 — 레벨 5~6의 동 코로플레스를 그대로 둔다.
+    const MARKER_BREAKPOINT_PX = 768;
+    const MARKER_MAX_LEVEL_MOBILE = 5;
+    const MARKER_MAX_LEVEL_WIDE = 4;
+
+    function getMarkerMaxLevel(viewportWidth) {
+        const width = Number(viewportWidth);
+        // 폭을 모르면(0·NaN) 넓은 화면 기준으로 둔다: 기존 동작(레벨 4)을 유지하는 쪽이 안전하다.
+        if (!isFinite(width) || width <= 0) return MARKER_MAX_LEVEL_WIDE;
+        return width <= MARKER_BREAKPOINT_PX ? MARKER_MAX_LEVEL_MOBILE : MARKER_MAX_LEVEL_WIDE;
+    }
+
     // -------------------- 수집 상태 배지 -------------------- //
     function buildLastUpdatedStatus(meta, updatedText, nowMs) {
         meta = meta || {};
@@ -1354,6 +1371,7 @@
         CHANGE_GRADIENT, CHANGE_GRADIENT_SPAN, hexToRgb, rgbToHex, mixHex, rampColorAt,
         changeColorScale, changeGradientCss, changeLegend,
         CHANGE_PIN_COLOR, changePinColor,
+        MARKER_BREAKPOINT_PX, MARKER_MAX_LEVEL_MOBILE, MARKER_MAX_LEVEL_WIDE, getMarkerMaxLevel,
         pinTier, clusterTier, buildLastUpdatedStatus,
         TYPE_ORDER, typeOrder, placeKeywordScore, placeScore, searchPlaces, searchEverything,
     };

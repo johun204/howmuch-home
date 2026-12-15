@@ -5,6 +5,7 @@
 test_pure.js는 node로 그대로 실행할 수 있게 유지하고, 이 스크립트는 같은 파일을
 QuickJS(pip install quickjs) 위에서 돌리기 위해 require/assert/process 만 흉내 낸다.
 """
+import json
 import pathlib
 import re
 import sys
@@ -39,6 +40,15 @@ RUNNER = r"""
 JSON.stringify({ passed: passed, failed: failed, failures: __failures });
 """
 
+# 해상도별 마커 전환 임계(pure.js getMarkerMaxLevel)는 배포 조건이라 러너에서도 직접 확인한다.
+#   모바일(≤768px) 5 / 태블릿·PC(>768px) 4 — test_pure.js의 같은 이름 테스트와 한 쌍이다.
+MARKER_LEVEL_CASES = [(390, 5), (768, 5), (1024, 4), (1280, 4)]
+MARKER_LEVEL_SCRIPT = (
+    'JSON.stringify(['
+    + ','.join(str(width) for width, _ in MARKER_LEVEL_CASES)
+    + '].map(function (w) { return P.getMarkerMaxLevel(w); }));'
+)
+
 
 def main():
     try:
@@ -64,12 +74,18 @@ def main():
     ctx.eval(ASSERT_SHIM)
     ctx.eval(body)
     result = ctx.eval(RUNNER)
-    import json
     summary = json.loads(result)
-    for failure in summary['failures']:
+    failures = list(summary['failures'])
+    # getMarkerMaxLevel: 모바일 390·768 → 5, 태블릿·PC 1024·1280 → 4
+    got = json.loads(ctx.eval(MARKER_LEVEL_SCRIPT))
+    for (width, expected), actual in zip(MARKER_LEVEL_CASES, got):
+        if actual != expected:
+            failures.append(
+                f'getMarkerMaxLevel({width}) === {expected} (got {actual!r})')
+    for failure in failures:
         print(f'  ✗ {failure}')
-    print(f"{summary['passed']} passed, {summary['failed']} failed")
-    return 0 if not summary['failures'] else 1
+    print(f"{summary['passed']} passed, {len(failures)} failed")
+    return 0 if not failures else 1
 
 
 if __name__ == '__main__':
