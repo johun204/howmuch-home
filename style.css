@@ -282,6 +282,7 @@ button { font-family: inherit; }
 .area-label .area-count { display: block; font-size: 15px; font-weight: 900; color: #2c3e50; }
 .area-label.dong .area-name { font-size: 9px; }
 .area-label.dong .area-count { font-size: 11px; }
+.map-hide-dong-name .area-label.dong .area-name { display: none; }
 .map-hide-dong-count .area-label.dong .area-count { display: none; }
 .map-hide-sigungu-count .area-label.sigungu .area-count { display: none; }
 .map-hide-sigungu-name .area-label.sigungu .area-name { display: none; }

@@ -16,12 +16,13 @@
     const INITIAL_LEVEL = 8;
     const MARKER_MAX_LEVEL = 4;        // 이 레벨 이하에서 개별 핀/클러스터
     const DONG_MAX_LEVEL = 7;          // 이 레벨 이하에서 서울은 동 경계
+    const DONG_NAME_MAX_LEVEL = 6;
     const DONG_COUNT_MAX_LEVEL = 5;
     const SIGUNGU_COUNT_MAX_LEVEL = 9;
     const SIGUNGU_NAME_MAX_LEVEL = 11;
     const VIEWPORT_BUFFER_RATIO = 0.5;
     const TOAST_DURATION_MS = 10000;
-    const CHORO_BASE_FILL_OPACITY = 0.42;
+    const CHORO_BASE_FILL_OPACITY = 0.34;
     const CHORO_MIN_FILL_OPACITY = 0.045;
     const SEARCH_PAGE = 30;
     const STORAGE_KEY = 'howmuch-home.state.v1';
@@ -109,7 +110,10 @@
 
     function hideToast() {
         const el = $('toast');
-        if (el) el.classList.remove('show');
+        if (el) {
+            el.classList.remove('show');
+            el.setAttribute('aria-hidden', 'true');
+        }
         if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
     }
 
@@ -146,6 +150,7 @@
             el.appendChild(btn);
         });
 
+        el.removeAttribute('aria-hidden');
         el.classList.add('show');
         toastTimer = setTimeout(hideToast, duration);
     }
@@ -477,8 +482,19 @@
 
     function setClustererVisible(visible) {
         ensureClusterer();
-        if (visible && !clustererOnMap) { clusterer.setMap(map); clustererOnMap = true; }
-        else if (!visible && clustererOnMap) { clusterer.setMap(null); clustererOnMap = false; }
+        if (visible) {
+            if (clusterer.getMap && clusterer.getMap() !== map) clusterer.setMap(map);
+            else if (!clusterer.getMap) clusterer.setMap(map);
+            clustererOnMap = true;
+            return;
+        }
+        if (!clustererOnMap) return;
+        // 레벨이 멀어지면 핀/클러스터를 지도에서 완전히 걷어낸다. setMap(null)만으로는
+        // 남아 있는 마커가 있어 clear()까지 해야 잔상이 남지 않는다.
+        resetMarkers();
+        if (clusterer.getMap && clusterer.getMap() === map) clusterer.setMap(null);
+        else if (!clusterer.getMap) clusterer.setMap(null);
+        clustererOnMap = false;
     }
 
     function createMarker(pt) {
@@ -536,6 +552,8 @@
         const level = map.getLevel();
         const markerTier = level <= MARKER_MAX_LEVEL;
         const container = $('map');
+        container.dataset.level = String(level);
+        container.classList.toggle('map-hide-dong-name', level > DONG_NAME_MAX_LEVEL);
         container.classList.toggle('map-hide-dong-count', level > DONG_COUNT_MAX_LEVEL);
         container.classList.toggle('map-hide-sigungu-count', level > SIGUNGU_COUNT_MAX_LEVEL);
         container.classList.toggle('map-hide-sigungu-name', level > SIGUNGU_NAME_MAX_LEVEL);
