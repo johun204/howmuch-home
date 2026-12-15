@@ -1309,8 +1309,10 @@
         }
         el.hidden = messages.length === 0;
         el.textContent = messages.join(' ');
-        // 배너가 떠 있는 동안에는 순위 버튼/패널을 배너 아래로 내려 겹치지 않게 한다.
-        document.body.classList.toggle('has-notice', messages.length > 0);
+        // 배너가 떠 있는 동안에는 순위 버튼·패널·검색 결과를 배너 높이만큼 아래로 내려
+        // 겹치지 않게 한다(겹치면 닫기 버튼이나 검색 결과를 누를 수 없다).
+        const offset = messages.length ? el.offsetHeight + 10 : 0;
+        document.body.style.setProperty('--notice-offset', `${offset}px`);
     }
 
     // -------------------- 위치 -------------------- //
