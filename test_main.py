@@ -1564,10 +1564,11 @@ def test_frontend_zoom_control_sits_above_gps_button():
 
 
 def test_frontend_area_labels_show_across_choropleth_levels():
-    # 마커가 없는 코로플레스 축척 전체에서 지역명+건수를 함께 보여준다
-    assert 'const DONG_MAX_LEVEL = 7' in APP_JS
-    assert 'const DONG_NAME_MAX_LEVEL = 7' in APP_JS
-    assert 'const DONG_COUNT_MAX_LEVEL = 7' in APP_JS
+    # 마커가 없는 코로플레스 축척 전체에서 지역명+건수를 함께 보여준다.
+    # 서울 구→동 전환은 레벨 6 이하(레벨 7은 구 유지): 라벨 임계치도 같은 기준을 따른다.
+    assert 'const DONG_MAX_LEVEL = 6' in APP_JS
+    assert 'const DONG_NAME_MAX_LEVEL = 6' in APP_JS
+    assert 'const DONG_COUNT_MAX_LEVEL = 6' in APP_JS
     assert 'const SIGUNGU_NAME_MAX_LEVEL = 12' in APP_JS
     assert 'const SIGUNGU_COUNT_MAX_LEVEL = 12' in APP_JS
     layers = _js_block('function updateLayers(', '// -------------------- 데이터')

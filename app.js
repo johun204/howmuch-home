@@ -15,11 +15,12 @@
     const INITIAL_CENTER = { lat: 37.5665, lng: 126.9780 };
     const INITIAL_LEVEL = 8;
     const MARKER_MAX_LEVEL = 4;        // 이 레벨 이하에서 개별 핀/클러스터
-    const DONG_MAX_LEVEL = 7;          // 이 레벨 이하에서 서울은 동 경계
+    // 서울은 레벨 7까지 구 코로플레스(+구 이름·건수)를 유지하고, 한 단계 더 확대한 레벨 6 이하에서 동 경계로 넘어간다.
+    const DONG_MAX_LEVEL = 6;
     // 라벨 임계치: 마커가 나오지 않는 코로플레스 축척 전체에서 이름+건수를 함께 보여준다.
-    // (동은 레벨 5~7, 시군구는 레벨 8~12 전부 → 중간 축척(레벨 6~7)에서 이름만 사라지던 문제 해결)
-    const DONG_NAME_MAX_LEVEL = 7;
-    const DONG_COUNT_MAX_LEVEL = 7;
+    // (동은 레벨 5~6, 시군구는 레벨 7~12 전부 → 중간 축척에서 이름이 사라지던 문제 해결)
+    const DONG_NAME_MAX_LEVEL = 6;
+    const DONG_COUNT_MAX_LEVEL = 6;
     const SIGUNGU_COUNT_MAX_LEVEL = 12;
     const SIGUNGU_NAME_MAX_LEVEL = 12;
     const VIEWPORT_BUFFER_RATIO = 0.5;

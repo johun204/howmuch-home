@@ -394,7 +394,7 @@ button:focus-visible,
 }
 /* 좁은 화면에서는 우측 현위치 버튼(46px)까지 닿지 않게 범례 폭을 줄인다. */
 @media (max-width: 430px) {
-    .choro-legend { max-width: calc(100vw - 150px); }
+    .choro-legend { max-width: calc(100vw - 164px); }
 }
 .choro-legend[hidden] { display: none; }
 /* 접힌 상태: 칩만 남기고 범례는 폭 0으로 접힌다. */
