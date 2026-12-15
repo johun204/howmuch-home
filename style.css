@@ -246,6 +246,30 @@ button:focus-visible,
     .search-trigger-btn svg { width: 18px; height: 18px; }
 }
 
+/* 기간·금액·면적·검색 바로 아래 한 줄: 거래량 | 등락률 (실거래가 모드 한정).
+   필터 필 오른쪽 끝에 맞춰 작은 세그먼트로 두어 360px에서도 줄바꿈·넘침이 없다. */
+.view-toggle {
+    position: absolute; top: calc(100% + 6px); right: 0;
+    display: flex; gap: 2px; height: 30px; padding: 2px; box-sizing: border-box;
+    background: rgba(255, 255, 255, 0.96); border: 1px solid var(--line);
+    border-radius: 999px; box-shadow: var(--shadow-sm);
+    backdrop-filter: blur(8px); z-index: var(--z-ui);
+}
+.view-toggle[hidden] { display: none; }
+.view-btn {
+    border: none; background: transparent; border-radius: 999px; cursor: pointer;
+    padding: 0 10px; height: 100%; font-size: 11.5px; font-weight: 800;
+    letter-spacing: -0.01em; color: var(--muted); white-space: nowrap;
+    transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+.view-btn:hover { background: var(--surface-2); color: var(--ink); }
+.view-btn.active { background: var(--navy-900); color: #fff; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.22); }
+.view-btn.active:hover { background: var(--navy-800); color: #fff; }
+@media (max-width: 400px) {
+    .view-toggle { height: 28px; }
+    .view-btn { padding: 0 8px; font-size: 11px; }
+}
+
 /* --- 2. 순위 버튼: 상단 바 왼쪽에서 모드 탭과 나란히(찌그러지지 않게 고정 크기) --- */
 .ranking-trigger-btn {
     flex: 0 0 auto; width: 44px; height: 44px; border-radius: 14px;
@@ -310,7 +334,14 @@ button:focus-visible,
 }
 .rank-sort-btn:hover { background: var(--surface-2); color: var(--ink-2); }
 .rank-sort-btn.active { background: var(--navy-900); border-color: var(--navy-900); color: #fff; }
+/* 정렬 방향 화살표(▼ 내림차순 / ▲ 오름차순): 활성 버튼에만 보인다 */
+.rank-sort-btn .sort-arrow {
+    font-style: normal; font-size: 8.5px; line-height: 1; margin-left: 3px;
+    color: rgba(255, 255, 255, 0.82);
+}
+.rank-sort-btn:not(.active) .sort-arrow:empty { display: none; }
 .ranking-sort.permit-mode .rank-sort-btn[data-sort="price"] { display: none; }
+.ranking-sort.permit-mode .rank-sort-btn[data-sort="change"] { display: none; }
 
 .ranking-content { flex: 1; overflow-y: auto; padding: 0; -webkit-overflow-scrolling: touch; }
 .rank-list { list-style: none; padding: 0; margin: 0; }
@@ -341,6 +372,14 @@ button:focus-visible,
 }
 .rank-price.permit { color: var(--indigo-600); }
 .rank-sub { font-size: 11px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+/* 랭킹 행의 등각률: 상승 빨강 / 하락 파랑 / 보합 회색 */
+.rank-change {
+    font-size: 11px; font-weight: 800; letter-spacing: -0.01em; white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.rank-change.up { color: var(--up); }
+.rank-change.down { color: var(--down); }
+.rank-change.flat { color: var(--muted); }
 .rank-count {
     background: var(--navy-900); color: #fff; padding: 4px 10px;
     border-radius: 999px; font-size: 11.5px; font-weight: 800;
@@ -450,6 +489,11 @@ button:focus-visible,
 .notice-banner[hidden] { display: none; }
 /* 안내 배너가 떠 있으면 그 높이(--notice-offset)만큼 아래 요소를 내려 겹치지 않게 한다 */
 .ranking-panel { top: calc(124px + var(--notice-offset, 0px)); max-height: calc(62vh - var(--notice-offset, 0px)); }
+/* 거래량 | 등각률 세그먼트가 보이는 실거래가 모드에서는 그 아래에서 순위 패널을 연다 */
+body.has-view-toggle .ranking-panel {
+    top: calc(154px + var(--notice-offset, 0px));
+    max-height: calc(62vh - var(--notice-offset, 0px) - 30px);
+}
 .search-results, .price-panel { top: calc(56px + var(--notice-offset, 0px)); }
 
 /* --- 안내 토스트 --- */
@@ -511,6 +555,15 @@ button:focus-visible,
 .area-label .area-count { display: block; font-size: 15px; font-weight: 900; color: var(--navy-900); }
 .area-label.dong .area-name { font-size: 9px; }
 .area-label.dong .area-count { font-size: 11px; }
+/* 코로플레스 라벨: 등각률 모드는 건수 대신 ▲+2.1% / ▼-1.4% / 0% 를 같은 자리에 보인다 */
+.area-label[data-tone="up"] .area-count { color: #dc2626; }
+.area-label[data-tone="down"] .area-count { color: #2563eb; }
+.area-label[data-tone="flat"] .area-count { color: #475569; }
+.area-label[data-tone] .area-count { font-size: 11px; font-weight: 900; }
+.area-label.dong[data-tone] .area-count { font-size: 9.5px; }
+/* 등각률 모드에서도 이름이 먼저 읽히도록 이름과 수치를 조금 분리한다 */
+.area-label[data-tone] .area-name { margin-bottom: 1px; }
+
 /* 0건 동: 건수 대신 연한 회색 이름만 남겨 위치를 알 수 있게 한다. */
 .area-label.dong.zero .area-name {
     color: #94a3b8; font-weight: 600; opacity: 0.92;

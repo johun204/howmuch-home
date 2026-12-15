@@ -341,13 +341,26 @@
     }
 
     // 지도 핀(시안 3: 정보 강조형)에 들어갈 문구
-    function pinContent(point, mode) {
+    function pinContent(point, mode, view) {
         const name = buildDisplayName(point);
         if (mode === 'permit') {
             return { kind: 'permit', top: '토지허가', main: `${point.count}건`, name: shorten(name, 11) };
         }
         const summary = summarizeTrades(point.history);
         const band = summary.latest ? areaBand(summary.latest.area) : null;
+        // 등락률 모드: 핀 위에 ▲+2.1% / ▼-1.4% / 0%, 아래 배지에 '단지명 (▲+2.1%)'.
+        if (view === 'change') {
+            const pct = point && point.changePct != null && isFinite(Number(point.changePct))
+                ? Number(point.changePct) : 0;
+            const text = formatChangePct(pct);
+            return {
+                kind: 'change',
+                tone: changeDirection(pct),
+                top: text,
+                main: summary.latest ? formatUk(summary.latest.uk) : `${point.count}건`,
+                name: `${shorten(name, 10)} (${text})`,
+            };
+        }
         return {
             kind: 'trade',
             top: band != null ? formatBand(band) : '실거래',
@@ -375,24 +388,44 @@
     }
 
     /**
-     * 순위 정렬: count(거래 많은 순) / price(최고가 순) / recent(최근 거래 순).
-     * 허가 데이터에는 금액이 없어 price는 건수 순으로 떨어진다.
+     * 순위 정렬: volume(거래량순) / price(가격순) / change(가격변동률순) / recent(최근 거래 순).
+     * dir은 'desc'(기본, 내림차순) 또는 'asc'(오름차순).
+     * 값이 없는 항목(null)은 어느 방향에서든 뒤로 보낸다.
+     * 허가 데이터에는 금액·등락률이 없어 price/change는 건수 순으로 떨어진다.
      */
-    function sortPoints(points, key) {
+    function sortPoints(points, key, dir) {
         const list = (points || []).slice();
+        const descending = dir !== 'asc';
         const summaries = new Map(list.map(point => [point, pointSummary(point)]));
-        const priceOf = point => summaries.get(point).maxUk;
+        const countOf = point => Number(point && point.count) || 0;
+        const priceOf = point => {
+            const summary = summaries.get(point);
+            return summary.maxUk == null ? null : summary.maxUk;
+        };
+        const changeOf = point => (point && point.changePct != null && isFinite(Number(point.changePct))
+            ? Number(point.changePct) : 0);
         const dateOf = point => summaries.get(point).recentDate || '';
+        const byNumber = (a, b) => {
+            if (a == null && b == null) return 0;
+            if (a == null) return 1;
+            if (b == null) return -1;
+            return descending ? b - a : a - b;
+        };
         list.sort((a, b) => {
             if (key === 'price') {
-                const pa = priceOf(a), pb = priceOf(b);
-                const diff = (pb == null ? -1 : pb) - (pa == null ? -1 : pa);
+                const diff = byNumber(priceOf(a), priceOf(b));
+                if (diff) return diff;
+            } else if (key === 'change') {
+                const diff = byNumber(changeOf(a), changeOf(b));
                 if (diff) return diff;
             } else if (key === 'recent') {
-                const diff = dateOf(b).localeCompare(dateOf(a));
+                const diff = descending ? dateOf(b).localeCompare(dateOf(a)) : dateOf(a).localeCompare(dateOf(b));
+                if (diff) return diff;
+            } else {
+                const diff = descending ? countOf(b) - countOf(a) : countOf(a) - countOf(b);
                 if (diff) return diff;
             }
-            return b.count - a.count
+            return countOf(b) - countOf(a)
                 || String(a.address || '').localeCompare(String(b.address || ''));
         });
         return list;
@@ -870,6 +903,199 @@
         return 'small';
     }
 
+    // -------------------- 전월 대비 등락률(롤링 30일) -------------------- //
+    // 비교 기간: 기준일(데이터 최신 거래일)을 끝으로 하는 최근 30일 vs 그 직전 30일.
+    // 한 달(달력) 기준은 월말·월초 거래가 몰리는 성질 때문에 흔들려서, 항상 30일 창을 쓴다.
+    const CHANGE_WINDOW_DAYS = 30;
+    const REGION_CHANGE_CAP = 25;   // 구/동 집계에서 단일 (단지+평형대) 쌍의 이상치 캡(±25%)
+
+    // 달력 날짜를 '일 수'로 바꿔 비교한다(시간·타임존 오차 없이 날짜만).
+    function dayNumber(date) {
+        if (!date || !(date instanceof Date) || isNaN(date.getTime())) return null;
+        return Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000);
+    }
+
+    // 기준일 → 최근 30일 [recentStartDay, endDay], 직전 30일 [prevStartDay, prevEndDay]
+    function changeWindows(referenceDate) {
+        const endDay = dayNumber(referenceDate);
+        if (endDay == null) return null;
+        const recentStartDay = endDay - (CHANGE_WINDOW_DAYS - 1);
+        const prevEndDay = recentStartDay - 1;
+        const prevStartDay = prevEndDay - (CHANGE_WINDOW_DAYS - 1);
+        return { endDay, recentStartDay, prevEndDay, prevStartDay };
+    }
+
+    function changeRecordDay(item) {
+        if (!item) return null;
+        if (item.dateObj instanceof Date) return dayNumber(item.dateObj);
+        return dayNumber(parseDateString(item.date));
+    }
+
+    /**
+     * 한 단지의 (평형대별) 등락률 쌍을 만든다.
+     * - 기존 clusterAreaGroups(±3㎡)로 평형대를 묶고,
+     * - 최근 30일·직전 30일 모두 거래가 있는 평형대만 짝짓는다.
+     * - 가중치 weight = min(최근 건수, 직전 건수).
+     * 반환: [{ center, label, recentCount, prevCount, recentAvg, prevAvg, pct, weight }]
+     */
+    function changePairsForHistory(history, referenceDate) {
+        const windows = changeWindows(referenceDate);
+        if (!windows) return [];
+        const rows = [];
+        (history || []).forEach(item => {
+            const price = recordPriceUk(item);
+            const area = recordArea(item);
+            const day = changeRecordDay(item);
+            if (price == null || area == null || day == null) return;
+            if (day > windows.endDay || day < windows.prevStartDay) return;   // 두 창 밖은 비교하지 않는다
+            rows.push({ price, area, day });
+        });
+        if (!rows.length) return [];
+
+        const groups = clusterAreaGroups(rows.map(row => row.area));
+        const pairs = [];
+        groups.forEach(group => {
+            const members = rows.filter(row => group.areas.some(a => Math.abs(a - row.area) < 1e-6));
+            const recent = members.filter(row => row.day >= windows.recentStartDay);
+            const prev = members.filter(row => row.day <= windows.prevEndDay);
+            if (!recent.length || !prev.length) return;
+            const recentAvg = recent.reduce((sum, row) => sum + row.price, 0) / recent.length;
+            const prevAvg = prev.reduce((sum, row) => sum + row.price, 0) / prev.length;
+            if (!(prevAvg > 0)) return;
+            const pct = ((recentAvg - prevAvg) / prevAvg) * 100;
+            pairs.push({
+                center: group.center,
+                label: group.label,
+                recentCount: recent.length,
+                prevCount: prev.length,
+                recentAvg: Number(recentAvg.toFixed(2)),
+                prevAvg: Number(prevAvg.toFixed(2)),
+                pct,
+                weight: Math.min(recent.length, prev.length),
+            });
+        });
+        return pairs;
+    }
+
+    // 가중평균: min(최근 건수, 직전 건수) 가중. 비교할 쌍이 없으면 0(보합).
+    // cap을 주면 쌍별 이상치를 ±cap%로 자른 뒤 합산한다(구/동 집계).
+    function weightedChangePct(pairs, cap) {
+        let sum = 0;
+        let weights = 0;
+        (pairs || []).forEach(pair => {
+            let pct = Number(pair && pair.pct);
+            if (!isFinite(pct)) return;
+            if (cap != null && isFinite(cap)) pct = Math.max(-cap, Math.min(cap, pct));
+            const weight = Math.min(Number(pair.recentCount) || 0, Number(pair.prevCount) || 0);
+            if (!(weight > 0)) return;
+            sum += pct * weight;
+            weights += weight;
+        });
+        return weights > 0 ? sum / weights : 0;
+    }
+
+    /** 단지별 등락률(%): 겹치는 평형대가 없으면 0. */
+    function calcComplexChangePct(history, referenceDate, cap) {
+        return weightedChangePct(changePairsForHistory(history, referenceDate), cap);
+    }
+
+    /** 구/동 등락률(%): 모든 (단지+평형대) 쌍을 ±25% 캡 후 가중평균. 쌍이 없으면 0. */
+    function calcRegionChangePct(points, referenceDate, cap) {
+        const pairs = [];
+        (points || []).forEach(point => {
+            changePairsForHistory(point && point.history, referenceDate).forEach(pair => pairs.push(pair));
+        });
+        return weightedChangePct(pairs, cap == null ? REGION_CHANGE_CAP : cap);
+    }
+
+    /**
+     * 지도 전체의 등락률 색인: 단지(좌표키)·구·동별 등락률.
+     * 단지 값은 캡 없이, 구/동 값은 ±25% 캡을 적용한 가중평균이다.
+     * nameByCode: 법정동코드 → 구 이름(없으면 '기타').
+     */
+    function computeChangeIndex(aggregated, referenceDate, nameByCode) {
+        const complex = {};
+        const guBuckets = {};
+        const dongBuckets = {};
+        (aggregated || []).forEach(point => {
+            if (!point || !point.lat || !point.lng) return;
+            const pairs = changePairsForHistory(point.history, referenceDate);
+            complex[keyOf(point.lat, point.lng)] = weightedChangePct(pairs, null);
+            if (!pairs.length) return;
+            const guName = nameByCode ? nameByCode[point.sggCd] : null;
+            if (guName) (guBuckets[guName] = guBuckets[guName] || []).push(...pairs);
+            if (point.sggCd && String(point.sggCd).startsWith('11') && point.address) {
+                const parts = String(point.address).split(' ');
+                if (parts.length >= 3) {
+                    const key = `${parts[1]} ${parts[2]}`;
+                    (dongBuckets[key] = dongBuckets[key] || []).push(...pairs);
+                }
+            }
+        });
+        const toPct = buckets => {
+            const out = {};
+            Object.keys(buckets).forEach(key => {
+                out[key] = weightedChangePct(buckets[key], REGION_CHANGE_CAP);
+            });
+            return out;
+        };
+        return { complex, gu: toPct(guBuckets), dong: toPct(dongBuckets) };
+    }
+
+    // 등락률 표기: ▲+2.1% / ▼-1.4% / 0% (반올림해 0.0이면 보합)
+    function formatChangePct(pct) {
+        const value = Number(pct);
+        if (!isFinite(value)) return '0%';
+        const rounded = Math.round(value * 10) / 10;
+        if (Math.abs(rounded) < 0.05) return '0%';
+        return rounded > 0 ? `▲+${rounded.toFixed(1)}%` : `▼-${Math.abs(rounded).toFixed(1)}%`;
+    }
+
+    function changeDirection(pct) {
+        const value = Number(pct);
+        if (!isFinite(value)) return 'flat';
+        const rounded = Math.round(value * 10) / 10;
+        if (Math.abs(rounded) < 0.05) return 'flat';
+        return rounded > 0 ? 'up' : 'down';
+    }
+
+    // 등락률 히트맵: 하락 진한 파랑 ← 보합 회색 → 상승 진한 빨강 (7단계)
+    const CHANGE_RAMP = {
+        deepDown: '#1d4ed8', down: '#3b82f6', softDown: '#93c5fd',
+        flat: HEAT_ZERO_COLOR,
+        softUp: '#fca5a5', up: '#ef4444', deepUp: '#b91c1c',
+    };
+
+    function changeColorScale(pct) {
+        const value = Number(pct);
+        if (!isFinite(value) || Math.abs(value) <= 0.5) return CHANGE_RAMP.flat;
+        if (value >= 5) return CHANGE_RAMP.deepUp;
+        if (value >= 2) return CHANGE_RAMP.up;
+        if (value > 0.5) return CHANGE_RAMP.softUp;
+        if (value <= -5) return CHANGE_RAMP.deepDown;
+        if (value <= -2) return CHANGE_RAMP.down;
+        return CHANGE_RAMP.softDown;
+    }
+
+    function changeLegend() {
+        return [
+            { color: CHANGE_RAMP.deepDown, label: '-5% 이하' },
+            { color: CHANGE_RAMP.down, label: '-5~-2%' },
+            { color: CHANGE_RAMP.softDown, label: '-2~-0.5%' },
+            { color: CHANGE_RAMP.flat, label: '보합' },
+            { color: CHANGE_RAMP.softUp, label: '+0.5~2%' },
+            { color: CHANGE_RAMP.up, label: '+2~5%' },
+            { color: CHANGE_RAMP.deepUp, label: '+5% 이상' },
+        ];
+    }
+
+    // 마커 핀 색: 상승 빨강 / 하락 파랑 / 보합 회색
+    const CHANGE_PIN_COLOR = { up: '#ef4444', down: '#2563eb', flat: '#64748b' };
+
+    function changePinColor(pct) {
+        return CHANGE_PIN_COLOR[changeDirection(pct)] || CHANGE_PIN_COLOR.flat;
+    }
+
     // -------------------- 수집 상태 배지 -------------------- //
     function buildLastUpdatedStatus(meta, updatedText, nowMs) {
         meta = meta || {};
@@ -924,6 +1150,10 @@
         CHOSUNG_LIST, toChosung, isChosungOnly, keywordScore, searchScore, searchItems,
         buildDisplayName, aggregateData, computeStatsBy, sigunguStats, dongStats,
         computeBreaks, computeHeatBreaks, choroColorScale, choroLegend, HEAT_RAMP, HEAT_ZERO_COLOR,
+        CHANGE_WINDOW_DAYS, REGION_CHANGE_CAP, dayNumber, changeWindows, changePairsForHistory,
+        weightedChangePct, calcComplexChangePct, calcRegionChangePct, computeChangeIndex,
+        formatChangePct, changeDirection, CHANGE_RAMP, changeColorScale, changeLegend,
+        CHANGE_PIN_COLOR, changePinColor,
         pinTier, clusterTier, buildLastUpdatedStatus,
         TYPE_ORDER, typeOrder, placeKeywordScore, placeScore, searchPlaces, searchEverything,
     };

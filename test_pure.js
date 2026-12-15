@@ -394,7 +394,19 @@ test('pinTier/clusterTier는 건수에 따라 등급을 준다', () => {
     assert.strictEqual(P.clusterTier(50), 'large');
 });
 
-// -------------------- 수집 상태 배지 -------------------- //
+// -------------------- 전월 대비 등락률(롤링 30일) -------------------- //
+test('changeWindows는 기준일 기준 최근 30일과 직전 30일 창을 만든다', () => {
+    const w = P.changeWindows(new Date(2026, 11, 11));
+    const day = d => P.dayNumber(d);
+    assert.strictEqual(w.endDay - w.recentStartDay, 29);   // 최근 30일(양끝 포함)
+    assert.strictEqual(w.recentStartDay - w.prevEndDay, 1);  // 바로 이어진 직전 30일
+    assert.strictEqual(w.prevEndDay - w.prevStartDay, 29);
+    assert.strictEqual(day(new Date(2026, 11, 11)), w.endDay);
+    assert.strictEqual(day(new Date(2026, 10, 12)), w.recentStartDay);   // 11/12부터 최근 30일
+    assert.strictEqual(day(new Date(2026, 10, 11)), w.prevEndDay);       // 직전 30일은 11/11까지
+    assert.strictEqual(P.changeWindows(null), null);
+});
+
 test('buildLastUpdatedStatus는 실패/부분실패/지연을 구분한다', () => {
     const now = new Date(2026, 11, 15, 10, 0, 0).getTime();
     const failed = P.buildLastUpdatedStatus({
@@ -505,13 +517,29 @@ test('pinContent는 핀에 넣을 면적·가격·단지명을 만든다', () =>
     assert.strictEqual(permit.main, '2건');
 });
 
-test('sortPoints는 거래 많은 순·최고가 순·최근 거래 순으로 정렬한다', () => {    const a = { aptNm: 'A', count: 2, address: 'a', history: [{ date: '20261203', excluUseAr: '84', dealAmount: '100,000' }] };
-    const b = { aptNm: 'B', count: 5, address: 'b', history: [{ date: '20261101', excluUseAr: '84', dealAmount: '300,000' }] };
-    const c = { aptNm: 'C', count: 3, address: 'c', history: [{ date: '20261210', excluUseAr: '59', dealAmount: '80,000' }] };
-    const names = (key) => P.sortPoints([a, b, c], key).map(p => p.aptNm).join('');
-    assert.strictEqual(names('count'), 'BCA');
+test('sortPoints는 거래량순·가격순·가격변동률순을 내림차순/오름차순으로 정렬한다', () => {
+    const a = { aptNm: 'A', count: 2, address: 'a', changePct: 1.2, history: [{ date: '20261203', excluUseAr: '84', dealAmount: '100,000' }] };
+    const b = { aptNm: 'B', count: 5, address: 'b', changePct: -3.4, history: [{ date: '20261101', excluUseAr: '84', dealAmount: '300,000' }] };
+    const c = { aptNm: 'C', count: 3, address: 'c', changePct: 0, history: [{ date: '20261210', excluUseAr: '59', dealAmount: '80,000' }] };
+    const names = (key, dir) => P.sortPoints([a, b, c], key, dir).map(p => p.aptNm).join('');
+    // 내림차순(기본)
+    assert.strictEqual(names('volume'), 'BCA');
+    assert.strictEqual(names('volume', 'desc'), 'BCA');
     assert.strictEqual(names('price'), 'BAC');
+    assert.strictEqual(names('change'), 'ACB');
     assert.strictEqual(names('recent'), 'CAB');
+    // 오름차순
+    assert.strictEqual(names('volume', 'asc'), 'ACB');
+    assert.strictEqual(names('price', 'asc'), 'CAB');
+    assert.strictEqual(names('change', 'asc'), 'BCA');
+    assert.strictEqual(names('recent', 'asc'), 'BAC');
+});
+
+test('sortPoints는 가격이 없는 단지를 어느 방향에서든 뒤로 보낸다', () => {
+    const withPrice = { aptNm: 'P', count: 1, address: 'p', history: [{ date: '20261203', excluUseAr: '84', dealAmount: '90,000' }] };
+    const noPrice = { aptNm: 'N', count: 9, address: 'n', history: [{ date: '20261209' }] };
+    assert.strictEqual(P.sortPoints([noPrice, withPrice], 'price', 'desc').map(p => p.aptNm).join(''), 'PN');
+    assert.strictEqual(P.sortPoints([noPrice, withPrice], 'price', 'asc').map(p => p.aptNm).join(''), 'PN');
 });
 
 test('pointSummary는 허가(금액 없음) 단지의 최근 날짜를 잃지 않는다', () => {
@@ -533,6 +561,154 @@ test('areaGroupByCenter는 그룹 평균(center)으로 그룹을 찾는다', () 
     const history = [{ excluUseAr: 59.98, dealAmount: '90,000' }, { excluUseAr: 84.9, dealAmount: '150,000' }];
     assert.strictEqual(P.filterHistoryByAreaGroup(history, P.areaGroupByCenter(groups, first.center)).length, 1);
     assert.strictEqual(P.areaGroupByCenter(groups, 999), null);
+});
+
+test('calcComplexChangePct는 겹치는 평형대만 짝짓고 min(건수) 가중평균을 낸다', () => {
+    const ref = new Date(2026, 11, 11);
+    const history = [
+        // 59㎡대: 직전 2건 평균 8억 → 최근 2건 평균 8.8억 = +10%
+        { date: '20261020', excluUseAr: '59.9', dealAmount: '80,000' },
+        { date: '20261025', excluUseAr: '60.1', dealAmount: '80,000' },
+        { date: '20261120', excluUseAr: '59.9', dealAmount: '88,000' },
+        { date: '20261125', excluUseAr: '60.1', dealAmount: '88,000' },
+        // 84㎡대: 직전 1건 12억 → 최근 3건 12.6억 = +5%, 가중치 min(3,1)=1
+        { date: '20261028', excluUseAr: '84.9', dealAmount: '120,000' },
+        { date: '20261118', excluUseAr: '84.9', dealAmount: '126,000' },
+        { date: '20261122', excluUseAr: '84.9', dealAmount: '126,000' },
+        { date: '20261130', excluUseAr: '84.9', dealAmount: '126,000' },
+    ];
+    const pairs = P.changePairsForHistory(history, ref);
+    assert.strictEqual(pairs.length, 2);
+    const small = pairs.find(p => p.recentAvg === 8.8);
+    assert.strictEqual(small.weight, 2);
+    assert.ok(Math.abs(small.pct - 10) < 1e-9);
+    const big = pairs.find(p => p.recentAvg === 12.6);
+    assert.strictEqual(big.weight, 1);
+    assert.ok(Math.abs(big.pct - 5) < 1e-9);
+    // (10×2 + 5×1) / 3
+    assert.ok(Math.abs(P.calcComplexChangePct(history, ref) - 25 / 3) < 1e-9);
+});
+
+test('calcComplexChangePct는 두 창에 겹치는 평형대가 없으면 0을 돌려준다', () => {
+    const ref = new Date(2026, 11, 11);
+    // 직전 30일 거래만 있고 최근 거래 없음
+    assert.strictEqual(P.calcComplexChangePct([
+        { date: '20261020', excluUseAr: '84.9', dealAmount: '100,000' },
+    ], ref), 0);
+    // 최근 거래만 있고 직전 거래 없음
+    assert.strictEqual(P.calcComplexChangePct([
+        { date: '20261120', excluUseAr: '84.9', dealAmount: '100,000' },
+    ], ref), 0);
+    // 평형대가 다르면(59㎡ 직전 ↔ 84㎡ 최근) 짝이 없다
+    assert.strictEqual(P.calcComplexChangePct([
+        { date: '20261020', excluUseAr: '59.9', dealAmount: '80,000' },
+        { date: '20261120', excluUseAr: '84.9', dealAmount: '130,000' },
+    ], ref), 0);
+    // 두 창 밖(60일 넘게 전)은 비교하지 않는다
+    assert.strictEqual(P.calcComplexChangePct([
+        { date: '20260901', excluUseAr: '84.9', dealAmount: '100,000' },
+        { date: '20261120', excluUseAr: '84.9', dealAmount: '100,000' },
+    ], ref), 0);
+    assert.strictEqual(P.calcComplexChangePct([], ref), 0);
+    assert.strictEqual(P.calcComplexChangePct([{ date: '20261120' }], ref), 0);
+});
+
+test('calcRegionChangePct는 (단지+평형대) 쌍을 ±25%로 캡한 뒤 가중평균한다', () => {
+    const ref = new Date(2026, 11, 11);
+    // 단지 1: 5억 → 10억 (+100%, 캡 적용 전) / 단지 2: +5%
+    const pointA = {
+        history: [
+            { date: '20261020', excluUseAr: '84.9', dealAmount: '50,000' },
+            { date: '20261120', excluUseAr: '84.9', dealAmount: '100,000' },
+        ],
+    };
+    const pointB = {
+        history: [
+            { date: '20261021', excluUseAr: '84.9', dealAmount: '100,000' },
+            { date: '20261121', excluUseAr: '84.9', dealAmount: '105,000' },
+        ],
+    };
+    // 캡을 주지 않으면 +100%가 그대로 영향한다
+    const uncapped = P.calcRegionChangePct([pointA, pointB], ref, 1000);
+    assert.ok(Math.abs(uncapped - 52.5) < 1e-9, `uncapped=${uncapped}`);
+    // 기본 캡(±25%): (25×1 + 5×1) / 2 = 15
+    assert.ok(Math.abs(P.calcRegionChangePct([pointA, pointB], ref) - 15) < 1e-9);
+    assert.strictEqual(P.calcRegionChangePct([pointA], ref), P.REGION_CHANGE_CAP);
+    assert.strictEqual(P.calcRegionChangePct([], ref), 0);
+});
+
+test('computeChangeIndex는 단지·구·동 등락률을 한 번에 색인한다', () => {
+    const ref = new Date(2026, 11, 11);
+    const point = (lat, lng, sggCd, address, prev, recent) => ({
+        lat, lng, sggCd, address,
+        history: [
+            { date: '20261020', excluUseAr: '84.9', dealAmount: prev },
+            { date: '20261120', excluUseAr: '84.9', dealAmount: recent },
+        ],
+    });
+    const data = [
+        point(37.55, 126.92, '11440', '서울특별시 마포구 아현동 1', '100,000', '110,000'),   // +10%
+        point(37.56, 126.93, '11440', '서울특별시 마포구 아현동 2', '100,000', '90,000'),     // -10%
+        point(37.30, 126.90, '41111', '경기도 수원시 팔달구 3', '100,000', '105,000'),
+    ];
+    const index = P.computeChangeIndex(data, ref, { 11440: '마포구', 41111: '수원시' });
+    const key = P.keyOf(37.55, 126.92);
+    assert.ok(Math.abs(index.complex[key] - 10) < 1e-9);
+    assert.strictEqual(Object.keys(index.complex).length, 3);
+    assert.ok(Math.abs(index.gu['마포구']) < 1e-9);   // (+10 -10)/2
+    assert.ok(Math.abs(index.gu['수원시'] - 5) < 1e-9);
+    assert.ok(Math.abs(index.dong['마포구 아현동']) < 1e-9);
+    assert.strictEqual(index.dong['경기도 수원시 팔달구 3'], undefined);   // 서울 동만 만든다
+    // 비교 쌍이 없는 단지는 0으로 남는다(색인에서 빠지지 않는다)
+    const bare = P.computeChangeIndex([{ lat: 37.5, lng: 127, sggCd: '11440', history: [] }], ref, { 11440: '마포구' });
+    assert.strictEqual(bare.complex[P.keyOf(37.5, 127)], 0);
+    assert.deepStrictEqual(bare.gu, {});
+});
+
+test('formatChangePct/changeDirection은 부호와 방향을 쓴다', () => {
+    assert.strictEqual(P.formatChangePct(2.06), '▲+2.1%');
+    assert.strictEqual(P.formatChangePct(0.04), '0%');
+    assert.strictEqual(P.formatChangePct(0), '0%');
+    assert.strictEqual(P.formatChangePct(-1.44), '▼-1.4%');
+    assert.strictEqual(P.formatChangePct(null), '0%');
+    assert.strictEqual(P.changeDirection(3.2), 'up');
+    assert.strictEqual(P.changeDirection(-1.8), 'down');
+    assert.strictEqual(P.changeDirection(0.01), 'flat');
+    assert.strictEqual(P.changePinColor(3.2), '#ef4444');
+    assert.strictEqual(P.changePinColor(-1.8), '#2563eb');
+    assert.strictEqual(P.changePinColor(0), '#64748b');
+});
+
+test('changeColorScale/changeLegend는 하락 파랑~보합 회색~상승 빨강 7단계를 만든다', () => {
+    assert.strictEqual(P.changeColorScale(0), P.HEAT_ZERO_COLOR);
+    assert.strictEqual(P.changeColorScale(0.5), P.HEAT_ZERO_COLOR);
+    assert.strictEqual(P.changeColorScale(-0.5), P.HEAT_ZERO_COLOR);
+    assert.strictEqual(P.changeColorScale(1), P.CHANGE_RAMP.softUp);
+    assert.strictEqual(P.changeColorScale(3), P.CHANGE_RAMP.up);
+    assert.strictEqual(P.changeColorScale(9), P.CHANGE_RAMP.deepUp);
+    assert.strictEqual(P.changeColorScale(-1), P.CHANGE_RAMP.softDown);
+    assert.strictEqual(P.changeColorScale(-3), P.CHANGE_RAMP.down);
+    assert.strictEqual(P.changeColorScale(-9), P.CHANGE_RAMP.deepDown);
+    const legend = P.changeLegend();
+    assert.strictEqual(legend.length, 7);
+    assert.strictEqual(legend[3].color, P.HEAT_ZERO_COLOR);
+    assert.strictEqual(legend[0].label, '-5% 이하');
+    assert.strictEqual(legend[6].label, '+5% 이상');
+});
+
+test('pinContent는 등락률 모드에서 핀 위에 ▲+2.1%와 최근가를 넣는다', () => {
+    const point = {
+        aptNm: '래미안', place_name: '래미안아파트', count: 4, changePct: 2.1,
+        history: [{ date: '20261120', excluUseAr: '84.9', dealAmount: '171,000' }],
+    };
+    const content = P.pinContent(point, 'trade', 'change');
+    assert.strictEqual(content.kind, 'change');
+    assert.strictEqual(content.tone, 'up');
+    assert.strictEqual(content.top, '▲+2.1%');
+    assert.strictEqual(content.main, '17.1억');
+    assert.strictEqual(content.name, '래미안 (▲+2.1%)');
+    // 거래량 모드는 기존 그대로
+    assert.strictEqual(P.pinContent(point, 'trade', 'count').kind, 'trade');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

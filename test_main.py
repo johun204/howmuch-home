@@ -1226,15 +1226,23 @@ def test_frontend_detail_has_summary_and_area_tabs():
 
 
 def test_frontend_ranking_has_sort_and_prices():
-    for snippet in ('data-sort="count"', 'data-sort="price"', 'data-sort="recent"', 'id="rankSort"'):
+    for snippet in ('data-sort="volume"', 'data-sort="price"', 'data-sort="change"',
+                    'id="rankSort"', 'class="sort-arrow"'):
         assert snippet in INDEX_HTML
     assert 'function setRankSort(' in APP_JS
+    # 같은 버튼을 다시 누르면 내림차순↔오름차순을 바꾼다
+    assert "rankDir = rankDir === 'desc' ? 'asc' : 'desc'" in APP_JS
+    assert "rankDir = 'desc'" in APP_JS
     assert 'P.sortPoints(' in APP_JS
     assert 'rankValueHtml(' in APP_JS
     assert 'rank-price' in APP_JS and '.rank-price' in STYLE_CSS
-    # 허가 모드에는 금액이 없어 최고가 정렬을 숨긴다
+    # 랭킹 행 등각률(▲+3.2% 빨강 / ▼-1.8% 파랑 / 0% 회색)
+    assert 'rank-change' in APP_JS and '.rank-change.up' in STYLE_CSS
+    assert '.rank-change.down' in STYLE_CSS and '.rank-change.flat' in STYLE_CSS
+    # 허가 모드에는 금액·등각률이 없어 가격순·가격변동률순을 숨긴다
     assert 'permit-mode' in APP_JS
     assert '.ranking-sort.permit-mode' in STYLE_CSS
+    assert '.ranking-sort.permit-mode .rank-sort-btn[data-sort="change"]' in STYLE_CSS
     # 검색 결과 행에도 최근 실거래가
     assert 'item-price' in APP_JS and '.item-price' in STYLE_CSS
 
@@ -1249,7 +1257,7 @@ def test_frontend_brand_icons_and_theme():
     assert 'href="./images/icon-180.png"' in INDEX_HTML
     assert 'content="#0f172a"' in INDEX_HTML
     assert 'images/icon-32.png' in SW_JS
-    assert 'howmuch-home-v11' in SW_JS
+    assert 'howmuch-home-v12' in SW_JS
     assert (Path(__file__).parent / 'generate_icons.py').exists()
     assert (Path(__file__).parent / 'images' / 'logo-source.png').exists()
 
@@ -1376,6 +1384,34 @@ def test_frontend_zero_count_dong_keeps_name_label():
     assert "'zero'" in apply_fn
     assert "count > 0 ? 'count' : 'zero'" in APP_JS
     assert '.area-label.dong.zero .area-name' in STYLE_CSS
+
+
+def test_frontend_trade_view_toggle_volume_and_change_rate():
+    # 실거래가 모드 상단 필터 영역의 '거래량 | 등각률' 전환
+    assert 'id="viewToggle"' in INDEX_HTML
+    for snippet in ('data-view="count"', 'data-view="change"'):
+        assert snippet in INDEX_HTML
+    assert '.view-toggle' in STYLE_CSS
+    assert '.view-btn.active' in STYLE_CSS
+    assert 'function setView(' in APP_JS
+    assert 'function applyViewUi(' in APP_JS
+    # 허가 모드에서는 등각률 버튼을 숨기고(비활성) 거래량만 남긴다
+    assert 'toggle.hidden = !trade' in APP_JS
+    # 등각률 산식(롤링 30일 동일 평형대 매칭 + 가중평균 + ±25% 이상치 캡)
+    for name in ('function changeWindows(', 'function changePairsForHistory(',
+                 'function calcComplexChangePct(', 'function calcRegionChangePct(',
+                 'function computeChangeIndex(', 'function changeLegend(',
+                 'function changeColorScale(', 'function formatChangePct('):
+        assert name in PURE_JS
+    assert 'P.computeChangeIndex(' in APP_JS
+    assert 'P.changeLegend()' in APP_JS
+    assert 'P.formatChangePct(' in APP_JS
+    # 코로플레스 라벨에 지역명 아래 ▲+2.1% / ▼-1.4% / 0%
+    assert 'dataset.tone' in APP_JS and '.area-label[data-tone="up"]' in STYLE_CSS
+    # 등각률 마커/클러스터 색과 범례
+    assert 'CHANGE_PIN_THEME' in APP_JS
+    assert 'P.changePinColor(' in APP_JS
+    assert '가격변동률 · 최근 30일 vs 직전 30일' in APP_JS
 
 
 def test_frontend_search_covers_gu_dong_and_complex_with_badges():
