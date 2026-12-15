@@ -388,6 +388,81 @@
         return limit ? results.slice(0, limit) : results;
     }
 
+    // -------------------- 행정동·구 통합 검색 -------------------- //
+    // 검색 결과 행에 붙는 구분 배지 순서: 구 → 동 → 단지
+    const TYPE_ORDER = { gu: 0, dong: 1, complex: 2 };
+
+    function typeOrder(type) {
+        return TYPE_ORDER[type] == null ? 9 : TYPE_ORDER[type];
+    }
+
+    // 구/동은 이름(마포구, 아현동)과 전체 표기(마포구 아현동)를 모두 본다.
+    // 그래서 '마포구'로 검색하면 마포구 자체가 먼저, 이어서 마포구의 동들이 나온다.
+    function placeKeywordScore(place, keyword) {
+        const kw = String(keyword || '');
+        if (!kw || !place) return -1;
+        const chosungQuery = isChosungOnly(kw);
+        const needle = chosungQuery ? kw : kw.toLowerCase();
+
+        const name = String(place.name || '');
+        const nameTarget = chosungQuery ? toChosung(name) : name.toLowerCase();
+        if (nameTarget === needle) return 100;
+        if (nameTarget.startsWith(needle)) return 80;
+        if (nameTarget.includes(needle)) return 60;
+
+        const label = String(place.label || '');
+        const labelTarget = chosungQuery ? toChosung(label) : label.toLowerCase();
+        if (labelTarget === needle) return 70;
+        if (labelTarget.startsWith(needle)) return 40;
+        if (labelTarget.includes(needle)) return 30;
+        return -1;
+    }
+
+    function placeScore(place, query) {
+        const keywords = String(query || '').trim().split(/\s+/).filter(Boolean);
+        if (!keywords.length) return -1;
+        let total = 0;
+        for (const kw of keywords) {
+            const score = placeKeywordScore(place, kw);
+            if (score < 0) return -1;
+            total += score;
+        }
+        return total;
+    }
+
+    function sortSearchRows(rows) {
+        return rows.sort((a, b) =>
+            b.score - a.score ||
+            typeOrder(a.type) - typeOrder(b.type) ||
+            a.nameLength - b.nameLength ||
+            String(a.name).localeCompare(String(b.name)));
+    }
+
+    function searchPlaces(places, query, limit) {
+        const rows = [];
+        (places || []).forEach(place => {
+            const score = placeScore(place, query);
+            if (score < 0) return;
+            rows.push({ type: place.type, score, place, name: place.name, nameLength: String(place.name || '').length });
+        });
+        const sorted = sortSearchRows(rows);
+        return limit ? sorted.slice(0, limit) : sorted;
+    }
+
+    /**
+     * 단지 + 구 + 행정동을 한 목록으로 검색한다(관련도 → 구·동 우선 → 짧은 이름 순).
+     * 행 모양: {type:'complex', key, item} 또는 {type:'gu'|'dong', place}
+     */
+    function searchEverything(complexItems, places, query, limit) {
+        const complexRows = searchItems(complexItems, query).map(row => ({
+            type: 'complex', score: row.score, key: row.key, item: row.item,
+            name: buildDisplayName(row.item), nameLength: row.nameLength,
+        }));
+        const placeRows = searchPlaces(places, query);
+        const rows = sortSearchRows(complexRows.concat(placeRows));
+        return limit ? rows.slice(0, limit) : rows;
+    }
+
     // -------------------- 집계 -------------------- //
     function buildDisplayName(item) {
         if (!item) return '';
@@ -458,6 +533,68 @@
     }
 
     // -------------------- 색 / 클러스터 등급 -------------------- //
+    // 5단계 히트맵: 0건은 뉴트럴 그레이, 1단계 하늘 → 에메랄드 → 앰버 → 오렌지 → 코랄레드로
+    // 건수가 많을수록 뜨거워진다. 허가 모드는 같은 온도계를 인디고 계열로 구분해 쓴다.
+    const HEAT_ZERO_COLOR = '#e2e8f0';
+    const HEAT_RAMP = {
+        trade: ['#bae6fd', '#34d399', '#fbbf24', '#f97316', '#ef4444'],
+        permit: ['#c7d2fe', '#818cf8', '#6366f1', '#4338ca', '#312e81'],
+    };
+
+    function heatRamp(mode) {
+        return HEAT_RAMP[mode] || HEAT_RAMP.trade;
+    }
+
+    /**
+     * 건수 분포를 5단계로 나누는 구간 상한 4개(오름차순, 정수).
+     * 예) [1..6] → [2, 3, 4, 5] → 1~2 / 3 / 4 / 5 / 6건 이상
+     */
+    function computeHeatBreaks(values) {
+        const positive = [...new Set((values || [])
+            .map(v => Math.floor(Number(v)))
+            .filter(v => isFinite(v) && v > 0))].sort((a, b) => a - b);
+        const levels = heatRamp('trade').length;   // 5단계
+        if (!positive.length) return [1, 2, 3, 4].slice(0, levels - 1);
+        const breaks = [];
+        for (let i = 1; i < levels; i++) {
+            const index = Math.min(positive.length - 1, Math.max(0, Math.floor(positive.length * i / levels)));
+            breaks.push(Math.max(1, positive[index]));
+        }
+        for (let i = 1; i < breaks.length; i++) {
+            breaks[i] = Math.max(breaks[i], breaks[i - 1] + 1);   // 구간이 겹치지 않게
+        }
+        return breaks;
+    }
+
+    // breaks는 각 단계의 상한: breaks[0] 이하=1단계 … breaks[3] 초과=5단계
+    function choroColorScale(count, breaks, mode) {
+        const ramp = heatRamp(mode);
+        const value = Number(count);
+        if (!isFinite(value) || value <= 0) return HEAT_ZERO_COLOR;
+        const bounds = (Array.isArray(breaks) && breaks.length) ? breaks : [1, 2, 3, 4];
+        let tier = 0;
+        while (tier < bounds.length && value > bounds[tier]) tier += 1;
+        return ramp[Math.min(tier, ramp.length - 1)];
+    }
+
+    // 지도 범례: 0건 + 5단계 (색·구간 문구)
+    function choroLegend(mode, breaks) {
+        const ramp = heatRamp(mode);
+        const bounds = (Array.isArray(breaks) && breaks.length) ? breaks : [1, 2, 3, 4];
+        const items = [{ color: HEAT_ZERO_COLOR, label: '0건' }];
+        let start = 1;
+        ramp.forEach((color, index) => {
+            const isLast = index === ramp.length - 1;
+            const end = (!isLast && bounds[index] != null) ? bounds[index] : null;
+            let label;
+            if (end == null || end < start) label = `${start}건 이상`;
+            else label = start === end ? `${start}건` : `${start}~${end}건`;
+            items.push({ color, label });
+            if (end != null && end >= start) start = end + 1;
+        });
+        return items;
+    }
+
     function computeBreaks(values) {
         const positive = (values || []).filter(v => v > 0).sort((a, b) => a - b);
         if (!positive.length) return [1, 1];
@@ -465,17 +602,6 @@
             positive[Math.floor(positive.length / 3)],
             positive[Math.floor(positive.length * 2 / 3)] || positive[positive.length - 1],
         ];
-    }
-
-    function choroColorScale(count, breaks, mode) {
-        // 화이트+네이비+에메랄드(실거래)/인디고(허가) 팔레트
-        const ramp = mode === 'permit'
-            ? { zero: '#e8edf3', low: '#c7d2fe', mid: '#818cf8', high: '#4338ca' }
-            : { zero: '#e8edf3', low: '#a7f3d0', mid: '#34d399', high: '#0f766e' };
-        if (count <= 0) return ramp.zero;
-        if (count >= breaks[1]) return ramp.high;
-        if (count >= breaks[0]) return ramp.mid;
-        return ramp.low;
     }
 
     function pinTier(count) {
@@ -541,6 +667,8 @@
         shorten, pinContent, pointSummary, sortPoints,
         CHOSUNG_LIST, toChosung, isChosungOnly, keywordScore, searchScore, searchItems,
         buildDisplayName, aggregateData, computeStatsBy, sigunguStats, dongStats,
-        computeBreaks, choroColorScale, pinTier, clusterTier, buildLastUpdatedStatus,
+        computeBreaks, computeHeatBreaks, choroColorScale, choroLegend, HEAT_RAMP, HEAT_ZERO_COLOR,
+        pinTier, clusterTier, buildLastUpdatedStatus,
+        TYPE_ORDER, typeOrder, placeKeywordScore, placeScore, searchPlaces, searchEverything,
     };
 });

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import tempfile
 import xml.etree.ElementTree as ET
 from datetime import date
@@ -9,6 +10,9 @@ from unittest.mock import patch
 
 import aiohttp
 import pytest
+from shapely.geometry import shape
+from shapely.ops import unary_union
+from shapely.validation import make_valid
 
 import main
 from main import (
@@ -976,7 +980,7 @@ def test_frontend_search_without_marker_shows_guide_toast():
 
 
 def test_frontend_search_uses_relevance_scoring():
-    assert 'P.searchItems(' in APP_JS
+    assert 'P.searchEverything(' in APP_JS
     assert 'function searchItems(' in PURE_JS
     assert 'function searchScore(' in PURE_JS
     # 한 글자 초성도 검색된다 (length < 2 제한 없음)
@@ -1195,9 +1199,153 @@ def test_frontend_brand_icons_and_theme():
     assert 'href="./images/icon-180.png"' in INDEX_HTML
     assert 'content="#0f172a"' in INDEX_HTML
     assert 'images/icon-32.png' in SW_JS
-    assert 'howmuch-home-v3' in SW_JS
+    assert 'howmuch-home-v4' in SW_JS
     assert (Path(__file__).parent / 'generate_icons.py').exists()
     assert (Path(__file__).parent / 'images' / 'logo-source.png').exists()
+
+
+# ==================== 구 경계 세밀화 · 히트맵 · 통합 검색 ==================== #
+DATA_DIR = Path(__file__).parent / 'data'
+
+
+def _sigungu_features():
+    return json.loads((DATA_DIR / 'sigungu.geojson').read_text(encoding='utf-8'))['features']
+
+
+def _dong_groups():
+    """구 코드(EMD_CD 앞 5자리) → 동 폴리곤 목록."""
+    features = json.loads((DATA_DIR / 'seoul_dong.geojson').read_text(encoding='utf-8'))['features']
+    groups = {}
+    for feature in features:
+        props = feature['properties']
+        geom = shape(feature['geometry'])
+        if not geom.is_valid:
+            geom = make_valid(geom)
+        groups.setdefault(str(props['EMD_CD'])[:5], []).append(geom)
+    return groups
+
+
+def _polygon_parts(geom):
+    if geom.geom_type == 'Polygon':
+        return [geom]
+    return list(geom.geoms)
+
+
+def test_boundaries_seoul_gu_matches_dong_union():
+    # 서울 25개 구 경계는 그 구의 동 폴리곤 합집합(세밀한 외곽선)과 일치해야 한다.
+    groups = _dong_groups()
+    seoul = [f for f in _sigungu_features() if f['properties']['sido'] == '서울특별시']
+    assert len(seoul) == 25
+    assert {str(f['properties']['codes'][0]) for f in seoul} == set(groups)
+
+    for feature in seoul:
+        code = str(feature['properties']['codes'][0])
+        geom = shape(feature['geometry'])
+        assert geom.is_valid, feature['properties']['name']
+        union = unary_union(groups[code])
+        # 좌표 반올림(소수점 6자리 ≈ 10cm) 오차만 남는다.
+        ratio = geom.symmetric_difference(union).area / geom.area
+        assert ratio < 1e-4, (feature['properties']['name'], ratio)
+
+
+def test_boundaries_gyeonggi_does_not_overlap_seoul():
+    # 성긴 경기도 경계가 서울 세밀 경계를 덮지 않도록 difference로 잘라낸다.
+    # 비교 기준은 실제 서울 외곽선(동 폴리곤 합집합)이다.
+    dong_union = unary_union([geom for geoms in _dong_groups().values() for geom in geoms])
+    assert dong_union.is_valid
+
+    total = 0.0
+    for feature in _sigungu_features():
+        if feature['properties']['sido'] == '서울특별시':
+            continue
+        geom = shape(feature['geometry'])
+        assert geom.is_valid, feature['properties']['name']
+        overlap = geom.intersection(dong_union).area
+        assert overlap < 1e-7, (feature['properties']['name'], overlap)
+        total += overlap
+    # 보정 전 파일은 0.0020도²(약 19km²)가 서울을 덮었다: 반올림 오차 수준이어야 한다.
+    assert total < 1e-6
+    assert total < dong_union.area * 1e-4
+
+
+def test_boundaries_rounded_and_no_slivers():
+    for feature in _sigungu_features():
+        geom = shape(feature['geometry'])
+        for part in _polygon_parts(geom):
+            assert part.area >= 1e-9, feature['properties']['name']   # 극소 조각 제거
+        # 좌표는 소수점 6자리까지만 둔다.
+        rings = [geom.exterior] if geom.geom_type == 'Polygon' else [part.exterior for part in geom.geoms]
+        for ring in rings:
+            for x, y in ring.coords:
+                assert round(x, 6) == x and round(y, 6) == y, feature['properties']['name']
+
+
+def test_build_boundaries_script_uses_geodata_not_hardcoded_coords():
+    script = (Path(__file__).parent / 'tools' / 'build_boundaries.py').read_text(encoding='utf-8')
+    assert 'unary_union' in script
+    assert 'difference(seoul_boundary)' in script
+    assert 'make_valid' in script
+    assert 'seoul_dong.geojson' in script and 'sigungu.geojson' in script
+    assert 'SLIVER_AREA_MIN' in script
+    assert 'COORD_DECIMALS' in script
+    # 경계 좌표를 소스에 박아 두지 않는다(데이터 파일에서 읽어 만든다).
+    assert not re.search(r'12[67]\.\d{3,}', script)
+    assert "DATA / 'seoul_dong.geojson'" in script
+
+
+def test_requirements_dev_include_shapely():
+    text = (Path(__file__).parent / 'requirements-dev.txt').read_text(encoding='utf-8').lower()
+    assert 'shapely' in text
+
+
+def test_frontend_heatmap_has_five_tiers_and_legend():
+    # 단색 3단계 → 눈으로 구분되는 5단계 히트맵 + 좌하단 범례
+    for color in ('#e2e8f0', '#bae6fd', '#34d399', '#fbbf24', '#f97316', '#ef4444'):
+        assert color in PURE_JS
+    assert 'const HEAT_RAMP' in PURE_JS
+    assert 'function computeHeatBreaks(' in PURE_JS
+    assert 'function choroLegend(' in PURE_JS
+    assert 'P.computeHeatBreaks(' in APP_JS
+    assert 'P.choroLegend(' in APP_JS
+    assert 'function renderChoroLegend(' in APP_JS
+    assert 'id="choroLegend"' in INDEX_HTML
+    assert 'id="mapStatus"' in INDEX_HTML
+    assert '.choro-legend' in STYLE_CSS
+    assert '.choro-legend .cl-item i' in STYLE_CSS
+    # 범례와 수집 상태 배지는 한 열로 쌓여 겹치지 않는다
+    assert '.map-status' in STYLE_CSS
+    assert '--bottom-stack-height' in STYLE_CSS
+    assert 'function updateBottomStackHeight(' in APP_JS
+
+
+def test_frontend_zero_count_dong_keeps_name_label():
+    apply_fn = _js_block('function applyFeature(', 'function focusFeature(')
+    assert "'zero'" in apply_fn
+    assert "count > 0 ? 'count' : 'zero'" in APP_JS
+    assert '.area-label.dong.zero .area-name' in STYLE_CSS
+
+
+def test_frontend_search_covers_gu_dong_and_complex_with_badges():
+    assert 'function buildSearchPlaces(' in APP_JS
+    assert "type: 'gu'" in APP_JS and "type: 'dong'" in APP_JS
+    assert 'P.searchEverything(' in APP_JS
+    assert 'function searchEverything(' in PURE_JS
+    assert 'function searchPlaces(' in PURE_JS
+    # 배지
+    assert 'function typeBadgeHtml(' in APP_JS
+    assert "type === 'gu' ? '구'" in APP_JS
+    for badge in ('.type-badge.gu', '.type-badge.dong', '.type-badge.complex'):
+        assert badge in STYLE_CSS
+    # 구/동 선택 시 이동
+    move = _js_block('function moveToArea(', 'function newestDateForKey(')
+    assert 'map.setLevel(MARKER_MAX_LEVEL' in move
+    assert 'if (map.getLevel() > DONG_MAX_LEVEL) map.setLevel(DONG_MAX_LEVEL);' in move
+    assert 'focusFeature(' in move
+    assert 'FOCUS_STROKE' in APP_JS
+    assert '.area-label.focus' in STYLE_CSS
+    # 검색으로 이동할 때도 단일 패널 규칙을 지킨다
+    assert 'closeSearchUI()' in move
+    assert 'activatePanel' in _js_block('function openSearchUI(', 'function activeRawData(')
 
 
 if __name__ == "__main__":

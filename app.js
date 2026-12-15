@@ -24,6 +24,7 @@
     const TOAST_DURATION_MS = 10000;
     const CHORO_BASE_FILL_OPACITY = 0.42;
     const CHORO_MIN_FILL_OPACITY = 0.05;
+    const FOCUS_STROKE = '#f59e0b';      // 검색으로 이동한 구/동 강조 색
     const SEARCH_PAGE = 30;
     const STORAGE_KEY = 'howmuch-home.state.v1';
 
@@ -71,6 +72,10 @@
     let LAWD_TO_SIGUNGU = {};
     let sigunguFeatures = [];
     let dongFeatures = [];
+    let searchPlaces = [];       // 구·행정동 검색 대상(경계 로드 후 만든다)
+    let focusedFeature = null;   // 검색으로 이동한 구/동(잠깐 경계 강조)
+    let focusTimer = null;
+    const FOCUS_DURATION_MS = 6000;
     let geoLoaded = false;
 
     let clusterer = null;
@@ -263,7 +268,29 @@
         });
         sigunguFeatures = buildFeatures(sigungu, 'sigungu');
         dongFeatures = buildFeatures(dong, 'dong');
+        buildSearchPlaces();
         geoLoaded = true;
+    }
+
+    // 구·동 통합 검색 대상. label은 '마포구 아현동'처럼 구 이름으로도 찾을 수 있게 한다.
+    function buildSearchPlaces() {
+        searchPlaces = [];
+        sigunguFeatures.forEach(feature => {
+            const sido = feature.props.sido || '';
+            searchPlaces.push({
+                type: 'gu', name: feature.name, sub: sido,
+                label: `${sido} ${feature.name}`.trim(),
+                feature,
+            });
+        });
+        dongFeatures.forEach(feature => {
+            const gu = feature.props.gu || '';
+            searchPlaces.push({
+                type: 'dong', name: feature.name, sub: gu,
+                label: `${gu} ${feature.name}`.trim(),
+                feature,
+            });
+        });
     }
 
     function ensurePolygons(feature) {
@@ -308,16 +335,24 @@
         } : base));
     }
 
-    function applyFeature(feature, show, style, count, hideLabel) {
+    /**
+     * 폴리곤·라벨 표시. labelMode: 'count' (이름+건수) / 'zero' (0건 · 이름만 연하게) / 'hide'
+     * focused 면 동 단계가 아니어도 경계와 이름을 잠깐 강조해 보여준다.
+     */
+    function applyFeature(feature, show, style, count, labelMode, focused) {
         if (show) {
             ensurePolygons(feature).forEach(polygon => {
                 polygon.setOptions(style);
                 if (polygon.getMap() !== map) polygon.setMap(map);
             });
             const overlay = ensureLabel(feature);
+            const zero = labelMode === 'zero';
+            const hide = labelMode === 'hide';
             const countEl = feature.labelEl.querySelector('.area-count');
-            if (countEl) countEl.textContent = count > 0 ? `${count}건` : '';
-            feature.labelEl.style.opacity = hideLabel ? '0' : '1';
+            if (countEl) countEl.textContent = (hide || zero) ? '' : (count > 0 ? `${count}건` : '');
+            feature.labelEl.classList.toggle('zero', zero && !focused);
+            feature.labelEl.classList.toggle('focus', !!focused);
+            feature.labelEl.style.opacity = hide && !focused ? '0' : '1';
             if (overlay.getMap() !== map) overlay.setMap(map);
         } else {
             feature.polygons.forEach(polygon => polygon.setMap(null));
@@ -325,6 +360,22 @@
         }
         feature.shown = show;
         feature.currentStyle = style;
+    }
+
+    // 검색으로 이동한 구/동을 6초 동안 오렌지 테두리로 강조한다(지도 idle마다 다시 칠해진다).
+    function focusFeature(feature) {
+        focusedFeature = feature || null;
+        if (focusTimer) { clearTimeout(focusTimer); focusTimer = null; }
+        if (!focusedFeature) return;
+        focusTimer = setTimeout(() => {
+            focusedFeature = null;
+            focusTimer = null;
+            updateChoropleth();
+        }, FOCUS_DURATION_MS);
+    }
+
+    function isFocused(feature) {
+        return !!focusedFeature && feature === focusedFeature;
     }
 
     function zoomToFeature(feature) {
@@ -358,41 +409,72 @@
 
         const statsSgg = P.sigunguStats(aggregatedCurrentData, LAWD_TO_SIGUNGU);
         const statsDong = P.dongStats(aggregatedCurrentData);
-        const breaksSgg = P.computeBreaks(Object.values(statsSgg));
-        const breaksDong = P.computeBreaks(Object.values(statsDong));
+        const breaksSgg = P.computeHeatBreaks(Object.values(statsSgg));
+        const breaksDong = P.computeHeatBreaks(Object.values(statsDong));
 
         const opacityFor = (base) => Math.max(
             CHORO_MIN_FILL_OPACITY,
             CHORO_MIN_FILL_OPACITY + (base - CHORO_MIN_FILL_OPACITY) * (markerTier ? 0 : fade));
 
         sigunguFeatures.forEach(feature => {
-            const show = (feature.isSeoul ? !dongTier : true) && boundsIntersect(feature.bounds, view);
+            const focused = isFocused(feature);
+            const show = (focused || ((feature.isSeoul ? !dongTier : true) && boundsIntersect(feature.bounds, view)));
             // 허가 데이터는 서울 25개 구만 수집한다: 경기도는 회색으로 두고 숫자를 숨긴다.
             const permitOnlySeoul = isPermit && !feature.isSeoul;
             const count = permitOnlySeoul ? 0 : (statsSgg[feature.statKey] || 0);
+            const baseFill = permitOnlySeoul ? 0.5 : (count > 0 ? CHORO_BASE_FILL_OPACITY : CHORO_MIN_FILL_OPACITY);
             const style = {
                 fillColor: permitOnlySeoul ? '#e3e7ea' : P.choroColorScale(count, breaksSgg, currentMode),
-                fillOpacity: opacityFor(permitOnlySeoul ? 0.5 : (count > 0 ? CHORO_BASE_FILL_OPACITY : CHORO_MIN_FILL_OPACITY)),
-                strokeColor: markerTier ? '#95a5a6' : '#ffffff',
-                strokeWeight: markerTier ? 2.5 : 2,
-                strokeOpacity: 0.9,
+                fillOpacity: opacityFor(baseFill),
+                strokeColor: focused ? FOCUS_STROKE : (markerTier ? '#95a5a6' : '#ffffff'),
+                strokeWeight: focused ? 4 : (markerTier ? 2.5 : 2),
+                strokeOpacity: focused ? 1 : 0.9,
             };
-            applyFeature(feature, show, style, count, permitOnlySeoul || count <= 0);
+            if (focused) style.fillOpacity = Math.max(style.fillOpacity, 0.16);
+            applyFeature(feature, show, style, count,
+                (permitOnlySeoul || count <= 0) ? 'hide' : 'count', focused);
         });
 
         dongFeatures.forEach(feature => {
-            const show = dongTier && boundsIntersect(feature.bounds, view);
+            const focused = isFocused(feature);
+            const show = (dongTier || focused) && boundsIntersect(feature.bounds, view);
             const count = statsDong[feature.statKey] || 0;
             const style = {
                 fillColor: P.choroColorScale(count, breaksDong, currentMode),
                 fillOpacity: opacityFor(count > 0 ? CHORO_BASE_FILL_OPACITY : CHORO_MIN_FILL_OPACITY),
-                strokeColor: markerTier ? '#95a5a6' : '#ffffff',
-                strokeWeight: markerTier ? 2.5 : 1.5,
-                strokeOpacity: 0.9,
+                strokeColor: focused ? FOCUS_STROKE : (markerTier ? '#95a5a6' : '#ffffff'),
+                strokeWeight: focused ? 4 : (markerTier ? 2.5 : 1.5),
+                strokeOpacity: focused ? 1 : 0.9,
             };
-            // 동은 개수가 많아 0건까지 라벨을 띄우면 겹친다: 0건은 라벨만 숨긴다.
-            applyFeature(feature, show, style, count, count <= 0);
+            if (focused) style.fillOpacity = Math.max(style.fillOpacity, 0.2);
+            // 동은 개수가 많아 0건까지 건수까지 띄우면 겹친다: 0건은 건수 없이 이름만 연하게 남긴다.
+            applyFeature(feature, show, style, count,
+                count > 0 ? 'count' : 'zero', focused);
         });
+
+        renderChoroLegend(dongTier ? breaksDong : breaksSgg, dongTier);
+    }
+
+    // 색상 단계 범례(현재 모드·현재 단계 기준)
+    function renderChoroLegend(breaks, dongTier) {
+        const el = $('choroLegend');
+        if (!el) return;
+        const unit = dongTier ? '동 단위' : '구 단위';
+        const title = currentMode === 'permit' ? `토지허가 ${unit}` : `실거래 ${unit}`;
+        const items = P.choroLegend(currentMode, breaks);
+        el.innerHTML = `<span class="cl-title">${escapeHtml(title)}</span>`
+            + items.map(item => `<span class="cl-item"><i style="background:${item.color}"></i>${escapeHtml(item.label)}</span>`).join('');
+        el.hidden = false;
+        el.dataset.mode = currentMode;
+        updateBottomStackHeight();
+    }
+
+    // 범례 높이만큼 토스트를 위로 올려 겹치지 않게 한다.
+    function updateBottomStackHeight() {
+        const stack = $('mapStatus');
+        if (!stack) return;
+        const height = stack.offsetHeight || 0;
+        document.body.style.setProperty('--bottom-stack-height', `${height}px`);
     }
 
     // -------------------- 마커 / 클러스터 -------------------- //
@@ -839,8 +921,11 @@
         const container = $('searchResults');
         if (!query) { container.style.display = 'none'; return; }
 
-        const results = P.searchItems(activeRawData(), query, searchLimit + 1);
+        // 단지 + 구 + 행정동을 한 목록에서 관련도순으로 찾는다.
+        const results = P.searchEverything(activeRawData(), searchPlaces, query, searchLimit + 1);
         const counts = countsByKey();
+        const statsSgg = P.sigunguStats(aggregatedCurrentData, LAWD_TO_SIGUNGU);
+        const statsDong = P.dongStats(aggregatedCurrentData);
         container.innerHTML = '';
 
         if (!results.length) {
@@ -850,27 +935,51 @@
         }
 
         results.slice(0, searchLimit).forEach(result => {
-            const item = result.item;
-            const count = counts[result.key] || 0;
-            const aggregated = (currentMode === 'trade' ? tradeByKey : permitByKey)[result.key];
-            const summary = aggregated ? P.pointSummary(aggregated) : null;
-            const priceHtml = summary && summary.recentUk != null
-                ? `<span class="item-price">${escapeHtml(P.formatUk(summary.recentUk))}</span>`
-                : '';
             const row = document.createElement('div');
             row.className = 'search-item';
             row.setAttribute('role', 'option');
             row.tabIndex = 0;
+
+            if (result.type === 'complex') {
+                const item = result.item;
+                const count = counts[result.key] || 0;
+                const aggregated = (currentMode === 'trade' ? tradeByKey : permitByKey)[result.key];
+                const summary = aggregated ? P.pointSummary(aggregated) : null;
+                const priceHtml = summary && summary.recentUk != null
+                    ? `<span class="item-price">${escapeHtml(P.formatUk(summary.recentUk))}</span>`
+                    : '';
+                row.innerHTML = `
+                    ${typeBadgeHtml('complex')}
+                    <span class="item-text">
+                        <span class="item-name">${escapeHtml(P.buildDisplayName(item))}</span>
+                        <span class="item-addr">${escapeHtml(item.address)}</span>
+                    </span>
+                    <span class="item-value">
+                        ${priceHtml}
+                        <span class="item-count${count ? '' : ' zero'}">${currentPeriod}일 ${count}건</span>
+                    </span>`;
+                const go = () => moveToPoint(item);
+                row.addEventListener('click', go);
+                row.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+                container.appendChild(row);
+                return;
+            }
+
+            const place = result.place;
+            const isDong = result.type === 'dong';
+            const count = isDong
+                ? (statsDong[place.feature.statKey] || 0)
+                : (statsSgg[place.feature.statKey] || 0);
             row.innerHTML = `
+                ${typeBadgeHtml(result.type)}
                 <span class="item-text">
-                    <span class="item-name">${escapeHtml(P.buildDisplayName(item))}</span>
-                    <span class="item-addr">${escapeHtml(item.address)}</span>
+                    <span class="item-name">${escapeHtml(place.name)}</span>
+                    <span class="item-addr">${escapeHtml(place.sub || '')}${isDong ? ' 행정동' : ''}</span>
                 </span>
                 <span class="item-value">
-                    ${priceHtml}
                     <span class="item-count${count ? '' : ' zero'}">${currentPeriod}일 ${count}건</span>
                 </span>`;
-            const go = () => moveToPoint(item);
+            const go = () => moveToArea(place.feature);
             row.addEventListener('click', go);
             row.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
             container.appendChild(row);
@@ -884,6 +993,37 @@
             container.appendChild(more);
         }
         container.style.display = 'block';
+    }
+
+    function typeBadgeHtml(type) {
+        const label = type === 'gu' ? '구' : (type === 'dong' ? '동' : '단지');
+        return `<span class="type-badge ${type}" aria-label="${label} 단위">${label}</span>`;
+    }
+
+    /**
+     * 구: 구 전체가 보이는 선에서 동 경계가 남는 레벨로 이동 + 경계 강조
+     * 동: 동 중심으로 이동해 마커·동 라벨이 보이는 레벨로 줌인 + 경계 강조
+     * 다른 레이어와 겹치지 않게 검색 결과·상세·순위 패널은 매니저 규칙대로 정리한다.
+     */
+    function moveToArea(feature) {
+        if (!feature) return;
+        closeSearchUI();
+        focusFeature(feature);
+
+        if (feature.kind === 'sigungu') {
+            const b = feature.bounds;
+            map.setBounds(new kakao.maps.LatLngBounds(
+                new kakao.maps.LatLng(b.minLat, b.minLng),
+                new kakao.maps.LatLng(b.maxLat, b.maxLng)));
+            // 구 전체를 담으면 레벨이 멀어져 동 경계가 사라진다: 동 경계가 보이는 레벨까지만 준다.
+            if (map.getLevel() > DONG_MAX_LEVEL) map.setLevel(DONG_MAX_LEVEL);
+            map.panTo(new kakao.maps.LatLng(feature.centroid[0], feature.centroid[1]));
+        } else {
+            const point = new kakao.maps.LatLng(feature.centroid[0], feature.centroid[1]);
+            map.setLevel(MARKER_MAX_LEVEL, { anchor: point });
+            map.panTo(point);
+        }
+        updateLayers();
     }
 
     function newestDateForKey(key) {
@@ -914,6 +1054,7 @@
         const key = P.keyOf(item.lat, item.lng);
         const periodBefore = currentPeriod;
         const target = latlng(item);
+        focusFeature(null);   // 구/동을 강조해 둔 상태면 함께 끝낸다
         closeSearchUI();
         map.setLevel(MARKER_MAX_LEVEL, { anchor: target });
         map.panTo(target);

@@ -69,7 +69,7 @@
             </button>
         </div>
         <div class="search-group" id="searchGroup">
-            <input type="text" class="search-input" id="searchInput" placeholder="아파트명, 주소 또는 초성 (예: ㅈㅅㄹ)" aria-label="아파트명·주소·초성 검색" autocomplete="off">
+            <input type="text" class="search-input" id="searchInput" placeholder="구·동·아파트명 또는 초성 (예: 마포구, ㅈㅅㄹ)" aria-label="구·행정동·아파트명·초성 검색" autocomplete="off">
             <button class="close-search-btn" id="searchClose" aria-label="검색 닫기">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4 6.4 5Z"/></svg>
             </button>
@@ -100,7 +100,10 @@
 
     <div id="noticeBanner" class="notice-banner" role="status" hidden></div>
 
-    <div id="last-updated" class="last-updated"></div>
+    <div id="mapStatus" class="map-status">
+        <div id="choroLegend" class="choro-legend" aria-label="지도 색상 범례" hidden></div>
+        <div id="last-updated" class="last-updated"></div>
+    </div>
 
     <button class="gps-btn" id="gpsBtn" aria-label="내 위치로 이동" title="내 위치로 이동">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v3.1a7 7 0 0 1 6.9 6.9H22v2h-3.1A7 7 0 0 1 12 20.9V22h-2v-1.1A7 7 0 0 1 3.1 14H2v-2h1.1A7 7 0 0 1 10 5.1V2h2Zm-1 5a5 5 0 1 0 0 10 5 5 0 0 0 0-10Zm0 3a2 2 0 1 1 0 4 2 2 0 0 1 0-4Z"/></svg>

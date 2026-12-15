@@ -201,6 +201,15 @@ button:focus-visible,
 .item-price { font-size: 15px; font-weight: 800; color: var(--emerald-700); letter-spacing: -0.02em; }
 .item-count { font-size: 11px; font-weight: 700; color: var(--muted); background: var(--surface-2); border-radius: 999px; padding: 2px 7px; white-space: nowrap; }
 .item-count.zero { color: var(--muted-2); background: #f1f5f9; }
+/* 검색 결과 구분 배지: [구] / [동] / [단지] */
+.type-badge {
+    flex: 0 0 auto; align-self: flex-start;
+    font-size: 10.5px; font-weight: 800; letter-spacing: -0.01em; line-height: 1;
+    padding: 4px 6px; border-radius: 6px; border: 1px solid transparent;
+}
+.type-badge.gu { background: #eef2ff; color: #4338ca; border-color: #c7d2fe; }
+.type-badge.dong { background: #ecfeff; color: #0e7490; border-color: #a5f3fc; }
+.type-badge.complex { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
 .search-more {
     width: 100%; padding: 12px; border: none; background: var(--surface-2);
     color: var(--emerald-700); font-weight: 800; font-size: 13px; cursor: pointer;
@@ -333,8 +342,32 @@ button:focus-visible,
 }
 
 /* --- 4. 하단 요소 --- */
+/* 지도 좌하단: 색상 범례 + 수집 상태 배지를 한 열로 쌓아 서로 겹치지 않게 한다. */
+.map-status {
+    position: absolute; bottom: 22px; left: 14px; z-index: var(--z-ui);
+    display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+    max-width: min(74vw, 420px); pointer-events: none;
+}
+.choro-legend {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 3px 9px;
+    background: rgba(255, 255, 255, 0.94);
+    padding: 6px 10px 7px; border-radius: var(--radius);
+    font-size: 10.5px; font-weight: 700; color: var(--ink-2);
+    border: 1px solid var(--line);
+    backdrop-filter: blur(6px); box-shadow: var(--shadow-sm);
+    max-width: 100%;
+}
+.choro-legend[hidden] { display: none; }
+.choro-legend .cl-title {
+    flex: 0 0 100%; font-size: 10px; font-weight: 800; color: var(--muted);
+    letter-spacing: -0.01em;
+}
+.choro-legend .cl-item { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.choro-legend .cl-item i {
+    width: 10px; height: 10px; border-radius: 3px; display: inline-block;
+    box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.10);
+}
 .last-updated {
-    position: absolute; bottom: 26px; left: 14px; z-index: var(--z-ui);
     background: rgba(255, 255, 255, 0.94);
     padding: 7px 12px; border-radius: 999px;
     font-size: 11.5px; color: var(--ink-2); font-weight: 700;
@@ -342,7 +375,7 @@ button:focus-visible,
     backdrop-filter: blur(6px);
     box-shadow: var(--shadow-sm); pointer-events: none;
     display: flex; flex-direction: column; gap: 2px;
-    max-width: min(70vw, 420px);
+    max-width: 100%;
 }
 .last-updated .lu-main { display: block; }
 .last-updated .lu-sub { display: block; font-size: 10.5px; font-weight: 600; color: var(--muted); }
@@ -366,7 +399,7 @@ button:focus-visible,
 
 /* --- 안내 토스트 --- */
 .toast {
-    position: absolute; left: 50%; bottom: 96px;
+    position: absolute; left: 50%; bottom: calc(26px + var(--bottom-stack-height, 44px) + 12px);
     transform: translate(-50%, 14px);
     z-index: var(--z-toast); max-width: min(90vw, 420px);
     display: flex; align-items: center; gap: 10px;
@@ -405,6 +438,23 @@ button:focus-visible,
 .area-label .area-count { display: block; font-size: 15px; font-weight: 900; color: var(--navy-900); }
 .area-label.dong .area-name { font-size: 9px; }
 .area-label.dong .area-count { font-size: 11px; }
+/* 0건 동: 건수 대신 연한 회색 이름만 남겨 위치를 알 수 있게 한다. */
+.area-label.dong.zero .area-name {
+    color: #94a3b8; font-weight: 600; opacity: 0.92;
+    text-shadow: 0 0 2px #fff, 0 0 4px rgba(255, 255, 255, 0.9);
+}
+/* 검색으로 이동한 구/동: 동 단계가 아니어도 이름과 경계를 강조해 보여준다. */
+.area-label.focus .area-name,
+.area-label.focus .area-count {
+    color: #b45309; font-weight: 900;
+    text-shadow: 0 0 4px #fff, 0 0 8px #fff, 0 0 3px #fff;
+}
+.map-outline-mode .area-label.focus,
+.map-hide-dong-name .area-label.dong.focus .area-name,
+.map-hide-dong-count .area-label.dong.focus .area-count,
+.map-hide-sigungu-name .area-label.sigungu.focus .area-name,
+.map-hide-sigungu-count .area-label.sigungu.focus .area-count,
+.map-permit-seoul-only .area-label.gyeonggi.focus { display: block; }
 .map-hide-dong-name .area-label.dong .area-name { display: none; }
 .map-hide-dong-count .area-label.dong .area-count { display: none; }
 .map-hide-sigungu-count .area-label.sigungu .area-count { display: none; }

@@ -144,6 +144,53 @@ test('searchItems는 점수 내림차순으로 정렬한다', () => {
     assert.strictEqual(order[0], '잠실엘스');
 });
 
+// -------------------- 구·동 통합 검색 -------------------- //
+const PLACES = [
+    { type: 'gu', name: '마포구', sub: '서울특별시', label: '서울특별시 마포구' },
+    { type: 'gu', name: '송파구', sub: '서울특별시', label: '서울특별시 송파구' },
+    { type: 'dong', name: '아현동', sub: '마포구', label: '마포구 아현동' },
+    { type: 'dong', name: '성산동', sub: '마포구', label: '마포구 성산동' },
+    { type: 'dong', name: '잠실동', sub: '송파구', label: '송파구 잠실동' },
+];
+
+test('구 이름으로 검색하면 구가 먼저, 그 구의 동이 뒤에 온다', () => {
+    const rows = P.searchPlaces(PLACES, '마포');
+    assert.strictEqual(rows[0].place.name, '마포구');
+    assert.strictEqual(rows[0].type, 'gu');
+    assert.deepStrictEqual(rows.slice(1).map(r => r.place.name).sort(), ['성산동', '아현동']);
+});
+
+test('행정동은 한글·초성으로 검색된다', () => {
+    const korean = P.searchPlaces(PLACES, '아현');
+    assert.strictEqual(korean[0].place.name, '아현동');
+    assert.strictEqual(korean[0].type, 'dong');
+    const chosung = P.searchPlaces(PLACES, 'ㅇㅎ');
+    assert.strictEqual(chosung[0].place.name, '아현동');
+    const guChosung = P.searchPlaces(PLACES, 'ㅁㅍ');
+    assert.strictEqual(guChosung[0].place.name, '마포구');
+});
+
+test('구·동·단지를 한 목록에서 관련도순으로 섞고 구분을 남긴다', () => {
+    const complexes = [
+        { aptNm: '마포한강', place_name: '마포한강', address: '서울특별시 마포구 아현동 1', lat: '37.55', lng: '126.95' },
+        { aptNm: '잠실엘스', place_name: '잠실엘스', address: '서울특별시 송파구 잠실동 2', lat: '37.51', lng: '127.10' },
+    ];
+    const rows = P.searchEverything(complexes, PLACES, '마포');
+    assert.strictEqual(rows[0].type, 'gu');
+    assert.strictEqual(rows[0].place.name, '마포구');
+    const complexRow = rows.find(r => r.type === 'complex');
+    assert.ok(complexRow);
+    assert.strictEqual(complexRow.item.aptNm, '마포한강');
+    assert.ok(complexRow.key);
+    // 정확한 단지명은 구·동보다 먼저 (점수 우선)
+    const exact = P.searchEverything(complexes, PLACES, '잠실엘스');
+    assert.strictEqual(exact[0].type, 'complex');
+    assert.strictEqual(exact[0].name, '잠실엘스');
+    // 행정동 이름을 정확히 치면 동이 구보다 먼저
+    const dong = P.searchEverything(complexes, PLACES, '잠실동');
+    assert.strictEqual(dong[0].type, 'dong');
+});
+
 // -------------------- 집계 -------------------- //
 const SAMPLE = [
     { aptNm: '잠실엘스', place_name: '잠실엘스', address: '서울특별시 송파구 잠실동 1', sggCd: '11710', lat: '37.5', lng: '127.1', date: '20261201', dealAmount: '90,000' },
@@ -187,13 +234,37 @@ test('buildDisplayName은 단지명과 카카오 이름이 다르면 함께 보�
 });
 
 // -------------------- 색/등급 -------------------- //
-test('computeBreaks/choroColorScale는 3단계 색을 만든다', () => {
-    const breaks = P.computeBreaks([1, 2, 3, 4, 5, 6]);
-    assert.strictEqual(P.choroColorScale(0, breaks), '#e8edf3');
-    assert.strictEqual(P.choroColorScale(1, breaks), '#a7f3d0');
-    assert.strictEqual(P.choroColorScale(6, breaks), '#0f766e');
-    // 허가 모드는 인디고 팔레트로 구분한다
-    assert.strictEqual(P.choroColorScale(6, breaks, 'permit'), '#4338ca');
+test('computeHeatBreaks/choroColorScale는 5단계 히트맵 색을 만든다', () => {
+    const breaks = P.computeHeatBreaks([1, 2, 3, 4, 5, 6]);
+    assert.deepStrictEqual(breaks, [2, 3, 4, 5]);
+    // 0건은 뉴트럴 그레이
+    assert.strictEqual(P.choroColorScale(0, breaks), '#e2e8f0');
+    assert.strictEqual(P.choroColorScale(1, breaks), '#bae6fd');
+    assert.strictEqual(P.choroColorScale(2, breaks), '#bae6fd');
+    assert.strictEqual(P.choroColorScale(3, breaks), '#34d399');
+    assert.strictEqual(P.choroColorScale(4, breaks), '#fbbf24');
+    assert.strictEqual(P.choroColorScale(5, breaks), '#f97316');
+    assert.strictEqual(P.choroColorScale(6, breaks), '#ef4444');
+    assert.strictEqual(P.choroColorScale(60, breaks), '#ef4444');
+    // 허가 모드는 같은 5단계를 인디고 계열로 구분한다
+    assert.strictEqual(P.choroColorScale(6, breaks, 'permit'), '#312e81');
+    assert.strictEqual(P.choroColorScale(1, breaks, 'permit'), '#c7d2fe');
+});
+
+test('computeHeatBreaks는 단계 상한이 겹치지 않게 오름차순으로 만든다', () => {
+    assert.deepStrictEqual(P.computeHeatBreaks([]), [1, 2, 3, 4]);
+    assert.deepStrictEqual(P.computeHeatBreaks([0, 0, 1, 1, 1]), [1, 2, 3, 4]);
+    const breaks = P.computeHeatBreaks([2, 10, 20, 30, 40, 50, 60, 70, 80, 90]);
+    assert.strictEqual(breaks.length, 4);
+    for (let i = 1; i < breaks.length; i++) assert.ok(breaks[i] > breaks[i - 1]);
+});
+
+test('choroLegend는 0건 + 5단계 구간 문구를 만든다', () => {
+    const items = P.choroLegend('trade', [2, 3, 4, 5]);
+    assert.deepStrictEqual(items.map(i => i.label), ['0건', '1~2건', '3건', '4건', '5건', '6건 이상']);
+    assert.deepStrictEqual(items.map(i => i.color), ['#e2e8f0', '#bae6fd', '#34d399', '#fbbf24', '#f97316', '#ef4444']);
+    const permit = P.choroLegend('permit', [2, 3, 4, 5]);
+    assert.strictEqual(permit[5].color, '#312e81');
 });
 
 test('pinTier/clusterTier는 건수에 따라 등급을 준다', () => {
